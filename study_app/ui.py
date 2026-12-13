@@ -417,9 +417,16 @@ class App(tk.Tk):
         self._styles()
         self.data = model.load()
         self.page = ("overview", None)
-        self.sem_tab = 0
-        self._scroll_pos = {}
-        self.refs = {}
+        self._tabs = {}          # gewählter Tab pro Semesterseite
+        self.refs = {}           # Verweise der gerade sichtbaren Seite (für Teil-Updates)
+        self.pages = {}          # Seiten-Cache: key -> {"frame", "refs", "stale"}
+        self._shown = None       # gerade sichtbarer Seiten-Frame
+        self._side_frame = None  # gerade sichtbarer Seitenleisten-Inhalt
+        self._nav = {}           # Seitenleisten-Einträge für die Markierung
+        self._busy = False
+        self._pending = False
+        self._last_input = dt.datetime.now()
+        self._live_label = None
 
         self.sidebar = tk.Frame(self, bg=C["side"], width=px(250))
         self.sidebar.pack(side="left", fill="y")
@@ -427,6 +434,8 @@ class App(tk.Tk):
         self.content = tk.Frame(self, bg=C["bg"])
         self.content.pack(side="left", fill="both", expand=True)
         self.bind_all("<MouseWheel>", self._on_wheel)
+        self.bind_all("<Button>", self._activity, add="+")
+        self.bind_all("<Key>", self._activity, add="+")
 
         # anonyme Nutzungszählung + Live-Anzeige (nur für den Ersteller)
         self.tcfg = telemetry.load_config()
@@ -472,6 +481,7 @@ class App(tk.Tk):
 
     def _on_wheel(self, e):
         """Scrollt den Bereich unter dem Mauszeiger (innerster scrollbarer zuerst)."""
+        self._activity()
         w = self.winfo_containing(e.x_root, e.y_root)
         units = int(-e.delta / 120) * 3
         while w is not None:
@@ -483,65 +493,214 @@ class App(tk.Tk):
                 return
             w = w.master
 
+    def _activity(self, _e=None):
+        self._last_input = dt.datetime.now()
+
     def save(self, rerender=True):
         model.save(self.data)
         if rerender:
             self.render()
 
     def _tick(self):
-        # Fristen/Farben hängen von der Uhrzeit ab: regelmässig neu zeichnen, wenn kein Dialog offen ist
-        if not any(isinstance(w, tk.Toplevel) for w in self.winfo_children()):
+        # Fristen/Farben hängen von der Uhrzeit ab: Seiten als veraltet markieren und die sichtbare
+        # nur neu aufbauen, wenn seit einer Minute niemand etwas tut und kein Dialog offen ist
+        idle = dt.datetime.now() - self._last_input > dt.timedelta(minutes=1)
+        if idle and not any(isinstance(w, tk.Toplevel) for w in self.winfo_children()):
             self.render()
+        else:
+            self._mark_stale(keep=self.page)
         self.after(300_000, self._tick)
 
     def sem_by_id(self, sid):
         return next((s for s in self.data["semester"] if s["id"] == sid), None)
 
     def go(self, kind, sid=None):
-        if (kind, sid) != self.page:
-            self.sem_tab = 0
         self.page = (kind, sid)
-        self.render()
+        self.render(full=False)
 
-    def _remember_scroll(self):
-        for name, sf in self.refs.get("scroll", {}).items():
-            try:
-                self._scroll_pos[(self.page, name)] = sf.canvas.yview()[0]
-            except tk.TclError:
-                pass
+    # ------------------------------------------------------------ Seiten-Cache & ruhiger Wechsel
+    def _mark_stale(self, keep=None, only=None):
+        for key, entry in self.pages.items():
+            if key == keep:
+                continue
+            if only is None or key in only:
+                entry["stale"] = True
 
-    def _restore_scroll(self):
-        sfs = self.refs.get("scroll", {})
-        if not sfs:
+    def render(self, full=True):
+        """Zeigt die aktuelle Seite. full=True: Daten haben sich geändert -> alles neu (unsichtbar) aufbauen."""
+        if self._busy:
+            self._pending = True
             return
-        self.update_idletasks()
-        for name, sf in sfs.items():
-            pos = self._scroll_pos.get((self.page, name))
-            if pos:
-                sf.canvas.yview_moveto(pos)
+        self._busy = True
+        try:
+            if full:
+                # Seiten gelöschter Semester entsorgen, den Rest als veraltet markieren
+                for key in [k for k in self.pages if k[0] == "semester" and not self.sem_by_id(k[1])]:
+                    entry = self.pages.pop(key)
+                    if entry["frame"] is not self._shown:
+                        entry["frame"].destroy()
+                self._mark_stale()
+                self._rebuild_sidebar()
+            self._show_page()
+        finally:
+            self._busy = False
+        if self._pending:
+            self._pending = False
+            self.after_idle(lambda: self.render(full=False))
 
-    def render(self):
-        self._remember_scroll()
-        self.refs = {"scroll": {}}
-        self._render_sidebar()
-        for w in self.content.winfo_children():
-            w.destroy()
-        kind, sid = self.page
-        sem = self.sem_by_id(sid) if sid else None
-        if kind == "semester" and sem:
-            self._render_semester(sem)
+    def _build_page(self, key, frame):
+        kind, sid = key
+        if kind == "semester":
+            self._render_semester(frame, self.sem_by_id(sid))
         elif kind == "archiv":
-            self._render_archiv()
+            self._render_archiv(frame)
         else:
+            self._render_overview(frame)
+
+    def _show_page(self):
+        kind, sid = self.page
+        if kind == "semester" and not self.sem_by_id(sid):
             self.page = ("overview", None)
-            self._render_overview()
-        self._restore_scroll()
+        key = self.page
+        entry = self.pages.get(key)
+        if entry is None or entry["stale"]:
+            # Scroll-Positionen der alten Version merken
+            scroll = {}
+            if entry:
+                for name, sf in entry["refs"].get("scroll", {}).items():
+                    try:
+                        scroll[name] = sf.canvas.yview()[0]
+                    except tk.TclError:
+                        pass
+            self.configure(cursor="watch")
+            frame = tk.Frame(self.content, bg=C["bg"])
+            self.refs = {"scroll": {}}
+            self._build_page(key, frame)
+            new = {"frame": frame, "refs": self.refs, "stale": False}
+            self._swap(self.content, frame, "_shown", scroll={n: (self.refs["scroll"].get(n), p)
+                                                               for n, p in scroll.items()})
+            if entry and entry["frame"] is not frame:
+                entry["frame"].destroy()
+            self.pages[key] = new
+            self.configure(cursor="")
+            self._schedule_prebuild()
+        else:
+            self.refs = entry["refs"]
+            self._swap(self.content, entry["frame"], "_shown")
+        self._select_nav(key)
+
+    # Nicht sichtbare Seiten/Tabs werden ausserhalb des sichtbaren Bereichs «geparkt»: Sie bleiben fertig
+    # aufgebaut (schneller Wechsel), überlappen aber nie die sichtbare Seite. Übereinanderliegende
+    # Fenster zeichnet Tk unter Windows nicht zuverlässig (Reste der anderen Seite schimmern durch).
+    OFF = -30000
+
+    def _swap(self, container, frame, attr, scroll=None):
+        """Neue Seite geparkt fertig auslegen, dann mit eingefrorener Anzeige austauschen und einmal zeichnen."""
+        old = getattr(self, attr)
+        if old is frame:
+            return
+        if frame.winfo_manager() != "place":
+            frame.place(in_=container, x=self.OFF, y=0, relwidth=1, relheight=1)
+            self.update()  # Layout + Zeichnen der Karten/Balken passiert geparkt, also unsichtbar
+        for sf, pos in (scroll or {}).values():
+            if sf is not None and pos:
+                sf.canvas.yview_moveto(pos)
+        with self._frozen(container):
+            if old is not None and old.winfo_exists():
+                old.place_configure(x=self.OFF)
+            frame.place_configure(x=0)
+            self.update_idletasks()
+        setattr(self, attr, frame)
+
+    def _frozen(self, widget):
+        """Kontext: Anzeige eines Bereichs einfrieren und danach in einem Zug neu zeichnen (Windows)."""
+        app = self
+
+        class _Freeze:
+            def __enter__(self_):
+                app._set_redraw(widget, False)
+
+            def __exit__(self_, *exc):
+                app._set_redraw(widget, True)
+                return False
+
+        return _Freeze()
+
+    @staticmethod
+    def _set_redraw(widget, on):
+        try:
+            import ctypes
+            hwnd = widget.winfo_id()
+            ctypes.windll.user32.SendMessageW(hwnd, 0x000B, 1 if on else 0, 0)  # WM_SETREDRAW
+            if on:
+                RDW_INVALIDATE, RDW_ERASE, RDW_ALLCHILDREN, RDW_UPDATENOW = 0x1, 0x4, 0x80, 0x100
+                ctypes.windll.user32.RedrawWindow(hwnd, None, None,
+                                                  RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW)
+        except Exception:  # noqa: BLE001  (nicht Windows)
+            pass
+
+    def _page_keys(self):
+        keys = [("overview", None)] + [("semester", s["id"]) for s in model.active_semester(self.data)]
+        keys += [("archiv", None)] + [("semester", s["id"]) for s in model.archived_semester(self.data)]
+        return keys
+
+    def _schedule_prebuild(self, delay=1500):
+        job = getattr(self, "_prebuild_job", None)
+        if job:
+            self.after_cancel(job)
+        self._prebuild_job = self.after(delay, self._prebuild)
+
+    def _prebuild(self):
+        """Im Leerlauf fehlende/veraltete Seiten verdeckt vorbereiten, damit Wechsel sofort gehen."""
+        self._prebuild_job = None
+        idle = dt.datetime.now() - self._last_input > dt.timedelta(seconds=1.5)
+        if self._busy or not idle or any(isinstance(w, tk.Toplevel) for w in self.winfo_children()):
+            self._schedule_prebuild(1000)
+            return
+        for key in self._page_keys():
+            entry = self.pages.get(key)
+            if key == self.page or (entry is not None and not entry["stale"]):
+                continue
+            self._busy = True
+            cur_refs = self.refs
+            try:
+                frame = tk.Frame(self.content, bg=C["bg"])
+                self.refs = {"scroll": {}}
+                self._build_page(key, frame)
+                new = {"frame": frame, "refs": self.refs, "stale": False}
+                frame.place(in_=self.content, x=self.OFF, y=0, relwidth=1, relheight=1)  # geparkt
+                self.update_idletasks()
+                if entry:
+                    entry["frame"].destroy()
+                self.pages[key] = new
+            finally:
+                self.refs = cur_refs
+                self._busy = False
+            self._schedule_prebuild(300)  # nächste Seite etwas später
+            return
 
     # ------------------------------------------------------------ Sidebar
-    def _render_sidebar(self):
-        for w in self.sidebar.winfo_children():
-            w.destroy()
-        logo = tk.Frame(self.sidebar, bg=C["side"])
+    def _select_nav(self, key):
+        for k, (ind, ws, l1) in self._nav.items():
+            sel = k == key
+            bg = C["side_sel"] if sel else C["side"]
+            for w in ws:
+                w.configure(bg=bg)
+            ind.configure(bg=C["accent"] if sel else C["side"])
+            l1.configure(fg="white" if sel else C["side_text"], font=FONT_B if sel else FONT)
+
+    def _rebuild_sidebar(self):
+        old = self._side_frame
+        frame = tk.Frame(self.sidebar, bg=C["side"])
+        self._nav = {}
+        self._render_sidebar(frame)
+        self._swap(self.sidebar, frame, "_side_frame")
+        if old is not None and old.winfo_exists():
+            old.destroy()
+
+    def _render_sidebar(self, parent):
+        self.side_parent = parent
+        logo = tk.Frame(parent, bg=C["side"])
         logo.pack(fill="x", padx=px(22), pady=(px(26), px(22)))
         mark = tk.Canvas(logo, width=px(34), height=px(34), bg=C["side"], highlightthickness=0)
         rounded_rect(mark, 0, 0, px(34), px(34), px(9), fill=C["accent"], outline="")
@@ -552,63 +711,62 @@ class App(tk.Tk):
         tk.Label(box, text="Study App", bg=C["side"], fg="white", font=(FS, 14), anchor="w").pack(fill="x")
         tk.Label(box, text="ETH Zürich", bg=C["side"], fg=C["side_muted"], font=FONT_XS, anchor="w").pack(fill="x")
 
-        def nav(text, kind, sid=None, sub="", frac=None):
-            sel = self.page == (kind, sid)
-            bg = C["side_sel"] if sel else C["side"]
-            row = tk.Frame(self.sidebar, bg=C["side"], cursor="hand2")
+        def nav(text, kind, sid=None, sub=""):
+            key = (kind, sid)
+            row = tk.Frame(parent, bg=C["side"], cursor="hand2")
             row.pack(fill="x", padx=(0, px(12)), pady=1)
-            ind = tk.Frame(row, bg=C["accent"] if sel else C["side"], width=px(4))
+            ind = tk.Frame(row, bg=C["side"], width=px(4))
             ind.pack(side="left", fill="y")
-            f = tk.Frame(row, bg=bg)
+            f = tk.Frame(row, bg=C["side"])
             f.pack(side="left", fill="x", expand=True, padx=(px(8), 0))
-            l1 = tk.Label(f, text=text, bg=bg, fg="white" if sel else C["side_text"], font=FONT_B if sel else FONT,
-                          anchor="w")
+            l1 = tk.Label(f, text=text, bg=C["side"], fg=C["side_text"], font=FONT, anchor="w")
             l1.pack(fill="x", padx=px(12), pady=(px(7), 0 if sub else px(7)))
             widgets = [f, l1]
             if sub:
-                l2 = tk.Label(f, text=sub, bg=bg, fg=C["side_muted"], font=FONT_XS, anchor="w")
+                l2 = tk.Label(f, text=sub, bg=C["side"], fg=C["side_muted"], font=FONT_XS, anchor="w")
                 l2.pack(fill="x", padx=px(12), pady=(0, px(7)))
                 widgets.append(l2)
             for w in widgets + [row, ind]:
                 w.bind("<Button-1>", lambda e: self.go(kind, sid))
-            if not sel:
-                for w in widgets:
-                    w.bind("<Enter>", lambda e, ws=widgets: [x.configure(bg=C["side_hover"]) for x in ws])
-                    w.bind("<Leave>", lambda e, ws=widgets: [x.configure(bg=C["side"]) for x in ws])
+
+            def hover(on, ws=widgets):
+                if self.page == key:  # die markierte Seite behält ihre Farbe
+                    return
+                for x in ws:
+                    x.configure(bg=C["side_hover"] if on else C["side"])
+
+            for w in widgets:
+                w.bind("<Enter>", lambda e: hover(True))
+                w.bind("<Leave>", lambda e: hover(False))
+            self._nav[key] = (ind, widgets, l1)
 
         nav("⌂   Übersicht", "overview")
-        tk.Label(self.sidebar, text="SEMESTER", bg=C["side"], fg=C["side_muted"], font=FONT_CAP,
+        tk.Label(parent, text="SEMESTER", bg=C["side"], fg=C["side_muted"], font=FONT_CAP,
                  anchor="w").pack(fill="x", padx=px(24), pady=(px(20), px(6)))
         summ = model.kp_summary(self.data)
         for s in model.active_semester(self.data):
             ps = summ["per_sem"][s["id"]]
             nav(s["name"], "semester", s["id"],
                 f"{model.start_label(s)}  ·  {model.fmt_kp(ps['erworben'])}/{model.fmt_kp(ps['moeglich'])} KP")
-        add = tk.Label(self.sidebar, text="＋  Semester hinzufügen", bg=C["side"], fg=C["side_muted"], font=FONT,
+        add = tk.Label(parent, text="＋  Semester hinzufügen", bg=C["side"], fg=C["side_muted"], font=FONT,
                        anchor="w", cursor="hand2")
         add.pack(fill="x", padx=px(24), pady=(px(10), 0))
         add.bind("<Button-1>", lambda e: self.add_semester())
         add.bind("<Enter>", lambda e: add.configure(fg="white"))
         add.bind("<Leave>", lambda e: add.configure(fg=C["side_muted"]))
 
-        # Archiv-Ordner: abgeschlossene Semester, aufklappbar
+        # Archiv-Ordner: immer sichtbar, darunter die abgeschlossenen Semester
         archiv = model.archived_semester(self.data)
-        if True:  # Archiv-Ordner immer zeigen, auch wenn noch leer
-            in_archiv = self.page[0] == "archiv" or (
-                self.page[0] == "semester" and any(s["id"] == self.page[1] for s in archiv))
-            offen = in_archiv and bool(archiv)
-            tk.Label(self.sidebar, text="ARCHIV", bg=C["side"], fg=C["side_muted"], font=FONT_CAP,
-                     anchor="w").pack(fill="x", padx=px(24), pady=(px(20), px(6)))
-            nav(f"{'▾' if offen else '▸'}   🗀  Abgeschlossen ({len(archiv)})", "archiv")
-            if offen:
-                for s in archiv:
-                    ps = summ["per_sem"][s["id"]]
-                    schnitt = model.sem_schnitt(s)
-                    nav("      " + s["name"], "semester", s["id"],
-                        "      " + f"{model.fmt_kp(ps['erworben'])} KP"
-                        + (f"  ·  Ø {schnitt:.2f}" if schnitt else ""))
+        tk.Label(parent, text="ARCHIV", bg=C["side"], fg=C["side_muted"], font=FONT_CAP,
+                 anchor="w").pack(fill="x", padx=px(24), pady=(px(20), px(6)))
+        nav(f"{'▾' if archiv else '▸'}   🗀  Abgeschlossen ({len(archiv)})", "archiv")
+        for s in archiv:
+            ps = summ["per_sem"][s["id"]]
+            schnitt = model.sem_schnitt(s)
+            nav("      " + s["name"], "semester", s["id"],
+                "      " + f"{model.fmt_kp(ps['erworben'])} KP" + (f"  ·  Ø {schnitt:.2f}" if schnitt else ""))
 
-        bottom = tk.Frame(self.sidebar, bg=C["side"])
+        bottom = tk.Frame(parent, bg=C["side"])
         bottom.pack(side="bottom", fill="x", padx=px(24), pady=px(18))
         items = [("⇪  Aus Excel importieren …", self.import_excel),
                  ("↺  Neu beginnen (ohne Daten) …", self.reset_data),
@@ -633,9 +791,9 @@ class App(tk.Tk):
                 tot[k] += st[k]
         return tot
 
-    def _render_overview(self):
+    def _render_overview(self, parent):
         now = dt.datetime.now()
-        root = tk.Frame(self.content, bg=C["bg"])
+        root = tk.Frame(parent, bg=C["bg"])
         root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(20)))
 
         head = tk.Frame(root, bg=C["bg"])
@@ -654,7 +812,7 @@ class App(tk.Tk):
             live.bind("<Button-1>", lambda e: self._poll_live(once=True))
             Tooltip(live, lambda: "Nur du siehst diese Zahl (Admin-Schlüssel in admin.json).\n"
                                   "Klick = sofort aktualisieren")
-            self.refs["live"] = live
+            self._live_label = live
             self._show_live()
 
         # --- Kennzahlen
@@ -878,6 +1036,8 @@ class App(tk.Tk):
     def _done_from_overview(self, t, row, section):
         model.set_status(t["sem"], t["typ"]["id"], t["woche"], "erledigt")
         self.save(rerender=False)
+        self._mark_stale(only=[("semester", t["sem"]["id"])])  # dort beim nächsten Besuch neu aufbauen
+        self._schedule_prebuild()
         row.destroy()
         now = dt.datetime.now()
         sec = self.refs["sections"].get(section)
@@ -891,8 +1051,8 @@ class App(tk.Tk):
         self._update_semcard(t["sem"], now)
 
     # ------------------------------------------------------------ Semester-Seite
-    def _render_semester(self, s):
-        root = tk.Frame(self.content, bg=C["bg"])
+    def _render_semester(self, parent, s):
+        root = tk.Frame(parent, bg=C["bg"])
         root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(18)))
         head = tk.Frame(root, bg=C["bg"])
         head.pack(fill="x")
@@ -957,25 +1117,25 @@ class App(tk.Tk):
         tk.Frame(root, bg=C["border"], height=1).pack(fill="x")
         body = tk.Frame(root, bg=C["bg"])
         body.pack(fill="both", expand=True, pady=(px(16), 0))
+        # alle drei Tabs werden gleich (unsichtbar) aufgebaut und übereinander gelegt:
+        # ein Tab-Wechsel holt dann nur noch den fertigen Tab nach vorne
         frames = [tk.Frame(body, bg=C["bg"]) for _ in range(3)]
-        builders = [self._tab_aufgaben, self._tab_faecher, self._tab_fristen]
-        built = [False, False, False]
+        for fr, builder in zip(frames, (self._tab_aufgaben, self._tab_faecher, self._tab_fristen)):
+            builder(fr, s)
+            fr.place(x=self.OFF, y=0, relwidth=1, relheight=1)  # geparkt, siehe _swap
         tabs = []
+        key = ("semester", s["id"])
 
         def show(idx):
-            self.sem_tab = idx
+            self._tabs[key] = idx
             for k, (lab, line) in enumerate(tabs):
                 sel = k == idx
                 lab.configure(fg=C["accent"] if sel else C["muted"], font=FONT_B if sel else FONT)
                 line.configure(bg=C["accent"] if sel else C["bg"])
-            for k, fr in enumerate(frames):
-                if k == idx:
-                    if not built[k]:
-                        builders[k](fr, s)
-                        built[k] = True
-                    fr.pack(fill="both", expand=True)
-                else:
-                    fr.pack_forget()
+            with self._frozen(body):
+                for k, fr in enumerate(frames):
+                    fr.place_configure(x=0 if k == idx else self.OFF)
+                body.update_idletasks()
 
         for k, name in enumerate(("Aufgaben", "Fächer & ECTS", "Übungen & Fristen")):
             t = tk.Frame(tabbar, bg=C["bg"], cursor="hand2")
@@ -987,8 +1147,8 @@ class App(tk.Tk):
             for w in (t, lab):
                 w.bind("<Button-1>", lambda e, k=k: show(k))
             tabs.append((lab, line))
-        self._show_tab = show
-        show(self.sem_tab)
+        self.refs["show_tab"] = show
+        show(self._tabs.get(key, 0))
 
     # --- Aufgaben-Raster
     def _tab_aufgaben(self, parent, s):
@@ -1007,7 +1167,7 @@ class App(tk.Tk):
             tk.Label(c.inner, text="Lege zuerst Fächer an und füge dann im Tab «Übungen & Fristen» die "
                      "wöchentlichen Abgaben hinzu (z. B. Serie, Dienstag 14:00 der Folgewoche).",
                      bg=C["card"], fg=C["muted"], font=FONT_S).pack(anchor="w", pady=(px(4), px(12)))
-            button(c.inner, "Zu «Übungen & Fristen»  ›", lambda: self._show_tab(2), "soft").pack(anchor="w")
+            button(c.inner, "Zu «Übungen & Fristen»  ›", lambda r=self.refs: r["show_tab"](2), "soft").pack(anchor="w")
             return
 
         refs = {"cells": {}, "hdr": {}, "week": {}, "fach": {}}
@@ -1199,6 +1359,8 @@ class App(tk.Tk):
     def _set_cell(self, s, typ, w, status):
         model.set_status(s, typ["id"], w, status)
         self.save(rerender=False)
+        self._mark_stale(only=[("overview", None), ("archiv", None)])  # Übersicht zählt die Aufgaben mit
+        self._schedule_prebuild()
         now = dt.datetime.now()
         self._style_cell(s, typ, w, now)
         self._update_hdr(s, typ, now)
@@ -1363,7 +1525,7 @@ class App(tk.Tk):
                                    d.result["pause_nach"], max(1, d.result["wochen"]))
             self.data["semester"].append(s)
             self.page = ("semester", s["id"])
-            self.sem_tab = 1
+            self._tabs[self.page] = 1  # neues Semester: gleich bei «Fächer & ECTS» starten
             self.save()
 
     def edit_semester(self, s):
@@ -1411,8 +1573,8 @@ class App(tk.Tk):
         s.pop("abgeschlossen_am", None)
         self.save()
 
-    def _render_archiv(self):
-        root = tk.Frame(self.content, bg=C["bg"])
+    def _render_archiv(self, parent):
+        root = tk.Frame(parent, bg=C["bg"])
         root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(18)))
         tk.Label(root, text="Abgeschlossene Semester", bg=C["bg"], fg=C["muted"], font=FONT).pack(anchor="w")
         tk.Label(root, text="Archiv", bg=C["bg"], fg=C["text"], font=FONT_H1).pack(anchor="w")
@@ -1610,7 +1772,8 @@ class App(tk.Tk):
         telemetry.save_config(self.tcfg)
         if ok:
             self.hb.start()
-        self._render_sidebar()
+        self._rebuild_sidebar()
+        self._select_nav(self.page)
 
     def toggle_telemetry(self):
         self.tcfg["erlaubt"] = not (self.tcfg.get("erlaubt") is True)
@@ -1619,7 +1782,8 @@ class App(tk.Tk):
             self.hb.start()
         else:
             self.hb.stop(say_bye=True)
-        self._render_sidebar()
+        self._rebuild_sidebar()
+        self._select_nav(self.page)
 
     def _poll_live(self, once=False):
         import threading
@@ -1645,7 +1809,7 @@ class App(tk.Tk):
             self.after(60_000, self._poll_live)
 
     def _show_live(self):
-        lab = self.refs.get("live")
+        lab = self._live_label
         if lab is None or not lab.winfo_exists():
             return
         d = self._live
