@@ -35,10 +35,11 @@ C = {
     "side": "#102C57", "side_hover": "#173A6E", "side_sel": "#1F4A88", "side_text": "#E7EEF8",
     "side_muted": "#93A7C6",
     "accent": ETH["blau"], "accent_dark": "#184885", "accent_light": "#E6EEF8",
-    "ok": ETH["gruen"], "ok_bg": "#E9EED6",          # erledigt / bestanden
-    "bad": ETH["rot"], "bad_bg": "#F8E4E2",          # überfällig / nicht bestanden
-    "warn": ETH["purpur"], "warn_bg": "#F6E4F0",     # in Arbeit
-    "soon": ETH["bronze"], "soon_bg": "#F6EBCF",     # in den nächsten 48 h fällig
+    # Status-Farben: bewusst die gewohnten Standardfarben (grün/orange/gelb/rot), nicht die ETH-Töne
+    "ok": "#1E8E5A", "ok_bg": "#E3F4EA",             # erledigt / bestanden: grün
+    "bad": "#D93A3A", "bad_bg": "#FDECEC",           # überfällig / nicht bestanden: rot
+    "warn": "#D9730D", "warn_bg": "#FFF1E0",         # in Arbeit: orange
+    "soon": "#A86A00", "soon_bg": "#FFF5D6",         # in den nächsten 48 h fällig: gelb
     "skip": "#A2A7AE", "skip_bg": "#F0F2F5", "week_bg": "#E6EEF8",
 }
 # Farbe pro Fach (Index in der Fächerliste des Semesters): ETH-Palette und ihre 80-%-Töne
