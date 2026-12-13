@@ -230,12 +230,67 @@ def task_stats(sem: dict, now: dt.datetime | None = None, fach_id: str | None = 
     return s
 
 
+def is_archived(sem: dict) -> bool:
+    return bool(sem.get("abgeschlossen"))
+
+
+def active_semester(data: dict) -> list[dict]:
+    return [s for s in data["semester"] if not is_archived(s)]
+
+
+def archived_semester(data: dict) -> list[dict]:
+    return [s for s in data["semester"] if is_archived(s)]
+
+
+def noten_vollstaendig(sem: dict) -> bool:
+    """True, wenn jedes Fach ein Ergebnis hat (Note bzw. «bestanden» bei unbenoteten Fächern)."""
+    if not sem["faecher"]:
+        return False
+    for f in sem["faecher"]:
+        if f.get("benotet", True):
+            if f.get("pruefungsnote") is None:
+                return False
+        elif not f.get("bestanden"):
+            return False
+    return True
+
+
+def fehlende_noten(sem: dict) -> list[str]:
+    out = []
+    for f in sem["faecher"]:
+        if f.get("benotet", True) and f.get("pruefungsnote") is None:
+            out.append(f["name"])
+        elif not f.get("benotet", True) and not f.get("bestanden"):
+            out.append(f["name"])
+    return out
+
+
+def sem_schnitt(sem: dict) -> float | None:
+    w = kp = 0.0
+    for f in sem["faecher"]:
+        n = endnote(f)
+        if n is not None:
+            w += n * float(f["kp"])
+            kp += float(f["kp"])
+    return w / kp if kp else None
+
+
+def start_label(sem: dict, today: dt.date | None = None) -> str:
+    """Kurzer Text mit Startdatum bzw. aktueller Woche, z. B. «Start 22.02.2027» oder «Woche 13»."""
+    if is_archived(sem):
+        return "abgeschlossen"
+    w = current_week(sem, today)
+    if w == 0:
+        return f"Start {parse_date(sem['start']):%d.%m.%Y}"
+    return week_label(sem, today)
+
+
 def open_tasks(data: dict, now: dt.datetime | None = None, days_ahead: int = 7) -> list[dict]:
-    """Alle offenen Aufgaben, die überfällig sind oder in den nächsten Tagen fällig werden."""
+    """Alle offenen Aufgaben (aktive Semester), die überfällig sind oder bald fällig werden."""
     now = now or dt.datetime.now()
     limit = now + dt.timedelta(days=days_ahead)
     out = []
-    for sem in data["semester"]:
+    for sem in active_semester(data):
         for typ in sem.get("aufgaben_typen", []):
             fach = find_fach(sem, typ["fach_id"])
             for w in range(1, sem["wochen"] + 1):

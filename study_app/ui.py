@@ -530,6 +530,8 @@ class App(tk.Tk):
         sem = self.sem_by_id(sid) if sid else None
         if kind == "semester" and sem:
             self._render_semester(sem)
+        elif kind == "archiv":
+            self._render_archiv()
         else:
             self.page = ("overview", None)
             self._render_overview()
@@ -578,16 +580,33 @@ class App(tk.Tk):
         tk.Label(self.sidebar, text="SEMESTER", bg=C["side"], fg=C["side_muted"], font=FONT_CAP,
                  anchor="w").pack(fill="x", padx=px(24), pady=(px(20), px(6)))
         summ = model.kp_summary(self.data)
-        for s in self.data["semester"]:
+        for s in model.active_semester(self.data):
             ps = summ["per_sem"][s["id"]]
             nav(s["name"], "semester", s["id"],
-                f"{model.week_label(s)}  ·  {model.fmt_kp(ps['erworben'])}/{model.fmt_kp(ps['moeglich'])} KP")
+                f"{model.start_label(s)}  ·  {model.fmt_kp(ps['erworben'])}/{model.fmt_kp(ps['moeglich'])} KP")
         add = tk.Label(self.sidebar, text="＋  Semester hinzufügen", bg=C["side"], fg=C["side_muted"], font=FONT,
                        anchor="w", cursor="hand2")
         add.pack(fill="x", padx=px(24), pady=(px(10), 0))
         add.bind("<Button-1>", lambda e: self.add_semester())
         add.bind("<Enter>", lambda e: add.configure(fg="white"))
         add.bind("<Leave>", lambda e: add.configure(fg=C["side_muted"]))
+
+        # Archiv-Ordner: abgeschlossene Semester, aufklappbar
+        archiv = model.archived_semester(self.data)
+        if archiv:
+            in_archiv = self.page[0] == "archiv" or (
+                self.page[0] == "semester" and any(s["id"] == self.page[1] for s in archiv))
+            offen = getattr(self, "archiv_offen", False) or in_archiv
+            tk.Label(self.sidebar, text="ARCHIV", bg=C["side"], fg=C["side_muted"], font=FONT_CAP,
+                     anchor="w").pack(fill="x", padx=px(24), pady=(px(20), px(6)))
+            nav(f"{'▾' if offen else '▸'}   🗀  Abgeschlossen ({len(archiv)})", "archiv")
+            if offen:
+                for s in archiv:
+                    ps = summ["per_sem"][s["id"]]
+                    schnitt = model.sem_schnitt(s)
+                    nav("      " + s["name"], "semester", s["id"],
+                        "      " + f"{model.fmt_kp(ps['erworben'])} KP"
+                        + (f"  ·  Ø {schnitt:.2f}" if schnitt else ""))
 
         bottom = tk.Frame(self.sidebar, bg=C["side"])
         bottom.pack(side="bottom", fill="x", padx=px(24), pady=px(18))
@@ -608,7 +627,7 @@ class App(tk.Tk):
     # ------------------------------------------------------------ Übersicht
     def _totals(self, now):
         tot = {"total": 0, "erledigt": 0, "ueberfaellig": 0, "bald": 0}
-        for s in self.data["semester"]:
+        for s in model.active_semester(self.data):
             st = model.task_stats(s, now)
             for k in tot:
                 tot[k] += st[k]
@@ -691,11 +710,21 @@ class App(tk.Tk):
         sf_l.grid(row=1, column=0, sticky="nsew", padx=(0, px(18)))
         self.refs["scroll"]["sem"] = sf_l
         self.refs["semcards"] = {}
-        if not self.data["semester"]:
-            tk.Label(sf_l.inner, text="Noch keine Semester. Links «Semester hinzufügen» oder aus Excel importieren.",
+        aktiv = model.active_semester(self.data)
+        if not aktiv:
+            tk.Label(sf_l.inner, text="Keine aktiven Semester. Links «Semester hinzufügen» oder aus Excel importieren.",
                      bg=C["bg"], fg=C["muted"], font=FONT).pack(anchor="w")
-        for s in self.data["semester"]:
+        for s in aktiv:
             self._semester_card(sf_l.inner, s, summ, now)
+        archiv = model.archived_semester(self.data)
+        if archiv:
+            a = RoundCard(sf_l.inner, padx=px(20), pady=px(12), fill=C["skip_bg"])
+            a.pack(fill="x", pady=(0, px(14)), padx=(0, px(4)))
+            kp_a = sum(summ["per_sem"][s["id"]]["erworben"] for s in archiv)
+            tk.Label(a.inner, text=f"🗀  Archiv: {len(archiv)} abgeschlossene"
+                                   f" Semester  ·  {model.fmt_kp(kp_a)} KP", bg=C["skip_bg"], fg=C["text"],
+                     font=FONT_B).pack(side="left")
+            button(a.inner, "Ansehen  ›", lambda: self.go("archiv"), "ghost").pack(side="right")
 
         hdr = tk.Frame(body, bg=C["bg"])
         hdr.grid(row=0, column=1, sticky="we", pady=(0, px(10)))
@@ -727,9 +756,12 @@ class App(tk.Tk):
         title.bind("<Button-1>", lambda e: self.go("semester", s["id"]))
         cw = model.current_week(s)
         active = 1 <= cw <= s["wochen"]
-        Pill(top, model.week_label(s), C["accent"] if active else C["muted"],
+        Pill(top, model.start_label(s), C["accent"] if active else C["muted"],
              C["accent_light"] if active else C["skip_bg"]).pack(side="left", padx=(px(10), 0))
         button(top, "Öffnen  ›", lambda: self.go("semester", s["id"]), "ghost").pack(side="right")
+        if model.noten_vollstaendig(s):
+            button(top, "✓  Abschliessen", lambda: self.finish_semester(s), "soft").pack(side="right",
+                                                                                     padx=(0, px(6)))
 
         ps = summ["per_sem"][s["id"]]
         st = model.task_stats(s, now)
@@ -875,12 +907,36 @@ class App(tk.Tk):
         tk.Label(trow, text=s["name"], bg=C["bg"], fg=C["text"], font=FONT_H1).pack(side="left")
         cw = model.current_week(s)
         active = 1 <= cw <= s["wochen"]
-        Pill(trow, model.week_label(s), C["accent"] if active else C["muted"],
-             C["accent_light"] if active else C["skip_bg"], font=FONT_B).pack(side="left", padx=(px(12), 0),
-                                                                              pady=(px(6), 0))
+        archived = model.is_archived(s)
+        if archived:
+            Pill(trow, "🗀 archiviert", C["muted"], C["skip_bg"], font=FONT_B).pack(
+                side="left", padx=(px(12), 0), pady=(px(6), 0))
+        else:
+            Pill(trow, model.start_label(s), C["accent"] if active else C["muted"],
+                 C["accent_light"] if active else C["skip_bg"], font=FONT_B).pack(side="left", padx=(px(12), 0),
+                                                                                  pady=(px(6), 0))
         button(head, "Löschen", lambda: self.delete_semester(s), "danger").pack(side="right", anchor="s")
         button(head, "✎  Bearbeiten", lambda: self.edit_semester(s), "ghost").pack(side="right", anchor="s",
                                                                                    padx=px(4))
+        if archived:
+            button(head, "↺  Wieder aktivieren", lambda: self.reopen_semester(s), "soft").pack(
+                side="right", anchor="s", padx=px(4))
+        elif model.noten_vollstaendig(s):
+            button(head, "✓  Semester abschliessen", lambda: self.finish_semester(s), "primary").pack(
+                side="right", anchor="s", padx=px(4))
+
+        # Hinweis-Banner
+        if archived:
+            schnitt = model.sem_schnitt(s)
+            kp = model.kp_summary(self.data)["per_sem"][s["id"]]["erworben"]
+            am = s.get("abgeschlossen_am")
+            txt = (f"Abgeschlossen{' am ' + model.parse_date(am).strftime('%d.%m.%Y') if am else ''}  ·  "
+                   f"{model.fmt_kp(kp)} KP erworben" + (f"  ·  Semesterschnitt {schnitt:.2f}" if schnitt else "")
+                   + "   –   Dieses Semester liegt im Archiv und erscheint nicht mehr bei den Abgaben.")
+            self._banner(root, txt, C["muted"], C["skip_bg"])
+        elif model.noten_vollstaendig(s):
+            self._banner(root, "Alle Noten sind eingetragen. Du kannst das Semester jetzt abschliessen – es wandert "
+                               "dann ins Archiv.", C["ok"], C["ok_bg"])
 
         # eigene Tab-Leiste
         tabbar = tk.Frame(root, bg=C["bg"])
@@ -1304,6 +1360,86 @@ class App(tk.Tk):
                 return
             s.update(d.result)
             self.save()
+
+    def _banner(self, parent, text, fg, bg):
+        b = RoundCard(parent, padx=px(16), pady=px(10), fill=bg, border=False)
+        b.pack(fill="x", pady=(px(12), 0))
+        tk.Label(b.inner, text=text, bg=bg, fg=fg, font=FONT_B, anchor="w", justify="left",
+                 wraplength=px(1000)).pack(fill="x")
+
+    def finish_semester(self, s):
+        if not model.noten_vollstaendig(s):
+            fehlt = ", ".join(model.fehlende_noten(s))
+            messagebox.showinfo("Noch nicht alle Noten", f"Es fehlen noch Noten bei: {fehlt}", parent=self)
+            return
+        schnitt = model.sem_schnitt(s)
+        kp = model.kp_summary(self.data)["per_sem"][s["id"]]["erworben"]
+        if not messagebox.askyesno(
+                "Semester abschliessen",
+                f"«{s['name']}» abschliessen?\n\n{model.fmt_kp(kp)} KP erworben"
+                + (f", Semesterschnitt {schnitt:.2f}" if schnitt else "")
+                + ".\n\nDas Semester wandert ins Archiv (Seitenleiste unten). Seine KP und Noten zählen weiter, "
+                  "die Übungen erscheinen aber nicht mehr bei den Abgaben. Du kannst es jederzeit wieder "
+                  "aktivieren.", parent=self):
+            return
+        s["abgeschlossen"] = True
+        s["abgeschlossen_am"] = dt.date.today().isoformat()
+        self.page = ("archiv", None)
+        self.save()
+
+    def reopen_semester(self, s):
+        s["abgeschlossen"] = False
+        s.pop("abgeschlossen_am", None)
+        self.save()
+
+    def _render_archiv(self):
+        root = tk.Frame(self.content, bg=C["bg"])
+        root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(18)))
+        tk.Label(root, text="Abgeschlossene Semester", bg=C["bg"], fg=C["muted"], font=FONT).pack(anchor="w")
+        tk.Label(root, text="Archiv", bg=C["bg"], fg=C["text"], font=FONT_H1).pack(anchor="w")
+        sf = ScrollFrame(root)
+        sf.pack(fill="both", expand=True, pady=(px(16), 0))
+        self.refs["scroll"]["archiv"] = sf
+        archiv = model.archived_semester(self.data)
+        if not archiv:
+            tk.Label(sf.inner, text="Noch keine abgeschlossenen Semester. Sobald bei einem Semester alle Noten "
+                                    "eingetragen sind, erscheint dort der Knopf «Semester abschliessen».",
+                     bg=C["bg"], fg=C["muted"], font=FONT).pack(anchor="w")
+            return
+        summ = model.kp_summary(self.data)
+        for s in archiv:
+            c = RoundCard(sf.inner)
+            c.pack(fill="x", pady=(0, px(14)), padx=(0, px(4)))
+            top = tk.Frame(c.inner, bg=C["card"])
+            top.pack(fill="x")
+            tk.Label(top, text=s["name"], bg=C["card"], fg=C["text"], font=FONT_H2).pack(side="left")
+            am = s.get("abgeschlossen_am")
+            if am:
+                Pill(top, f"abgeschlossen {model.parse_date(am):%d.%m.%Y}", C["muted"], C["skip_bg"]).pack(
+                    side="left", padx=(px(10), 0))
+            button(top, "Öffnen  ›", lambda s=s: self.go("semester", s["id"]), "ghost").pack(side="right")
+            button(top, "↺  Wieder aktivieren", lambda s=s: self.reopen_semester(s), "ghost").pack(side="right")
+            ps = summ["per_sem"][s["id"]]
+            schnitt = model.sem_schnitt(s)
+            st = model.task_stats(s)
+            info = f"Start {model.parse_date(s['start']):%d.%m.%Y}  ·  {model.fmt_kp(ps['erworben'])} / " \
+                   f"{model.fmt_kp(ps['moeglich'])} KP" + (f"  ·  Ø {schnitt:.2f}" if schnitt else "")
+            if st["total"]:
+                info += f"  ·  Aufgaben {st['erledigt']}/{st['total']}"
+            tk.Label(c.inner, text=info, bg=C["card"], fg=C["muted"], font=FONT).pack(anchor="w", pady=(px(6), px(8)))
+            tbl = tk.Frame(c.inner, bg=C["card"])
+            tbl.pack(fill="x")
+            tbl.columnconfigure(0, weight=1)
+            for r, f in enumerate(s["faecher"]):
+                res = model.fach_result(f, summ["blocks"])
+                tk.Label(tbl, text=f["name"], bg=C["card"], fg=C["text"], font=FONT, anchor="w").grid(
+                    row=r, column=0, sticky="we", pady=px(2))
+                tk.Label(tbl, text=model.fmt_kp(f["kp"]) + " KP", bg=C["card"], fg=C["muted"], font=FONT).grid(
+                    row=r, column=1, sticky="e", padx=(0, px(16)))
+                tk.Label(tbl, text=res["note"], bg=C["card"], fg=C["text"], font=FONT_B, width=9, anchor="e").grid(
+                    row=r, column=2, sticky="e", padx=(0, px(14)))
+                fg, bg = STATUS_FARBE[res["farbe"]]
+                Pill(tbl, res["status"], C[fg], C[bg]).grid(row=r, column=3, sticky="w")
 
     def delete_semester(self, s):
         if messagebox.askyesno("Semester löschen",
