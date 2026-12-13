@@ -1,0 +1,1430 @@
+"""Tkinter-Oberfläche der Study App ETH."""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import tkinter as tk
+import tkinter.font as tkfont
+from tkinter import filedialog, messagebox, ttk
+
+from . import model
+
+# ---------------------------------------------------------------- Skalierung
+S = 1.0  # Bildschirm-Skalierung (wird beim Start aus der DPI gesetzt)
+
+
+def px(n: float) -> int:
+    """Pixelmass passend zur Windows-Skalierung (100 %, 150 %, 200 % …)."""
+    return int(round(n * S))
+
+
+# ---------------------------------------------------------------- Farben & Schriften
+C = {
+    "bg": "#F4F6FB", "card": "#FFFFFF", "border": "#E4E8F1", "shadow": "#E9EDF5", "text": "#14213D",
+    "muted": "#6E7891", "faint": "#A3ABBD", "row_alt": "#F8FAFD",
+    "side": "#0F1F3D", "side_hover": "#1A2E55", "side_sel": "#223A6B", "side_text": "#E8EEFA",
+    "side_muted": "#8D9CBC",
+    "accent": "#3B6FE0", "accent_dark": "#1F407A", "accent_light": "#EAF0FD",
+    "ok": "#1E8E5A", "ok_bg": "#E3F4EA", "bad": "#D93A3A", "bad_bg": "#FDECEC",
+    "warn": "#D9730D", "warn_bg": "#FFF1E0", "soon": "#A86A00", "soon_bg": "#FFF5D6",
+    "skip": "#9AA3B5", "skip_bg": "#F1F3F7", "week_bg": "#EAF0FD",
+}
+# Farbe pro Fach (Index in der Fächerliste des Semesters)
+FACH_FARBEN = ["#3B6FE0", "#8E5CD9", "#E0663B", "#1E9E8F", "#D9488A", "#B8901A", "#4F8A3B", "#5A6B8C",
+               "#C24E4E", "#2F86B8"]
+
+F = "Segoe UI"
+FS = "Segoe UI Semibold"
+FONT = FONT_B = FONT_S = FONT_XS = FONT_H1 = FONT_H2 = FONT_BIG = FONT_CAP = None
+
+
+def init_fonts():
+    global F, FS, FONT, FONT_B, FONT_S, FONT_XS, FONT_H1, FONT_H2, FONT_BIG, FONT_CAP
+    fams = set(tkfont.families())
+    F = "Segoe UI" if "Segoe UI" in fams else "TkDefaultFont"
+    FS = "Segoe UI Semibold" if "Segoe UI Semibold" in fams else F
+    FONT = (F, 10)
+    FONT_B = (FS, 10)
+    FONT_S = (F, 9)
+    FONT_XS = (F, 8)
+    FONT_CAP = (FS, 8)
+    FONT_H1 = (FS, 21)
+    FONT_H2 = (FS, 13)
+    FONT_BIG = (FS, 22)
+
+
+def tint(hex_color: str, amount: float) -> str:
+    """Farbe mit Weiss mischen (amount 0..1 = Anteil Weiss)."""
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    r, g, b = (int(c + (255 - c) * amount) for c in (r, g, b))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+CELL_STYLE = {  # Zustand -> (Hintergrund, Schrift, Text)
+    "erledigt": ("ok_bg", "ok", "✓  Erledigt"),
+    "entfaellt": ("skip_bg", "skip", "–  Entfällt"),
+    "ueberfaellig": ("bad_bg", "bad", None),
+    "bald": ("soon_bg", "soon", "⏰  Offen"),
+    "in_arbeit": ("warn_bg", "warn", "◐  In Arbeit"),
+    "offen": ("card", "muted", "○  Offen"),
+}
+STATUS_FARBE = {"ok": ("ok", "ok_bg"), "bad": ("bad", "bad_bg"), "offen": ("muted", "skip_bg")}
+
+
+# ---------------------------------------------------------------- Zeichen-Hilfen
+def rounded_rect(cv, x1, y1, x2, y2, r, **kw):
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2, x1, y2,
+           x1, y2 - r, x1, y1 + r, x1, y1]
+    return cv.create_polygon(pts, smooth=True, **kw)
+
+
+class ScrollFrame(tk.Frame):
+    """Vertikal scrollbarer Bereich; Inhalt kommt in .inner. Das Mausrad scrollt den Bereich unter dem Zeiger."""
+
+    def __init__(self, parent, bg=None, scrollbar=True):
+        bg = bg or parent.cget("bg")
+        super().__init__(parent, bg=bg)
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self.inner = tk.Frame(self.canvas, bg=bg)
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        if scrollbar:
+            self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview,
+                                     style="Thin.Vertical.TScrollbar")
+            self.canvas.configure(yscrollcommand=self._sb_set)
+        else:
+            self.vsb = None
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
+        for w in (self, self.canvas, self.inner):
+            w._scrollframe = self
+
+    def _sb_set(self, lo, hi):
+        # Scrollbar nur zeigen, wenn es etwas zu scrollen gibt
+        if float(lo) <= 0 and float(hi) >= 1:
+            self.vsb.pack_forget()
+        elif not self.vsb.winfo_ismapped():
+            self.vsb.pack(side="right", fill="y", before=self.canvas)
+        self.vsb.set(lo, hi)
+
+    def can_scroll(self) -> bool:
+        return self.inner.winfo_height() > self.canvas.winfo_height() + 1
+
+    def scroll(self, units: int):
+        self.canvas.yview_scroll(units, "units")
+
+
+class RoundCard(tk.Canvas):
+    """Weisse Karte mit runden Ecken und leichtem Schatten; Inhalt in .inner."""
+
+    def __init__(self, parent, padx=None, pady=None, fill=None, fill_height=False, radius=None, border=True):
+        super().__init__(parent, bg=parent.cget("bg"), highlightthickness=0, bd=0, height=px(20))
+        self.padx = px(20) if padx is None else padx
+        self.pady = px(16) if pady is None else pady
+        self.r = px(14) if radius is None else radius
+        self.fill = fill or C["card"]
+        self.border = border
+        self.fill_height = fill_height
+        self.sh = px(3)
+        self.inner = tk.Frame(self, bg=self.fill)
+        self._win = self.create_window(self.padx, self.pady, window=self.inner, anchor="nw")
+        if not fill_height:
+            self.inner.bind("<Configure>", self._fit)
+        self.bind("<Configure>", self._redraw)
+
+    def _fit(self, _e=None):
+        h = self.inner.winfo_reqheight() + 2 * self.pady + self.sh
+        if int(float(self.cget("height"))) != h:
+            self.configure(height=h)
+
+    def _redraw(self, _e=None):
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 4 or h < 4:
+            return
+        self.delete("bg")
+        rounded_rect(self, 0, self.sh, w, h, self.r, fill=C["shadow"], outline="", tags="bg")
+        rounded_rect(self, 0, 0, w - 1, h - self.sh, self.r, fill=self.fill,
+                     outline=C["border"] if self.border else self.fill, tags="bg")
+        self.tag_lower("bg")
+        self.itemconfigure(self._win, width=max(1, w - 2 * self.padx))
+        if self.fill_height:
+            self.itemconfigure(self._win, height=max(1, h - 2 * self.pady - self.sh))
+
+
+class Bar(tk.Canvas):
+    """Abgerundeter Fortschrittsbalken."""
+
+    def __init__(self, parent, frac=0.0, width=None, height=None, color=None, track=None):
+        self.h = height or px(8)
+        super().__init__(parent, width=width or px(160), height=self.h, bg=parent.cget("bg"),
+                         highlightthickness=0, bd=0)
+        self.frac, self.color, self.track = frac, color or C["accent"], track or C["border"]
+        self.bind("<Configure>", lambda e: self._draw())
+        self._draw()
+
+    def set(self, frac, color=None):
+        self.frac = frac
+        if color:
+            self.color = color
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        w = self.winfo_width() if self.winfo_width() > 1 else int(self.cget("width"))
+        h = self.h
+        r = h / 2
+        self.create_line(r, r, max(r, w - r), r, width=h, capstyle="round", fill=self.track)
+        f = max(0.0, min(1.0, self.frac))
+        if f > 0:
+            self.create_line(r, r, max(r + 0.5, r + (w - h) * f), r, width=h, capstyle="round", fill=self.color)
+
+
+class Donut(tk.Canvas):
+    """Ringdiagramm mit Text in der Mitte."""
+
+    def __init__(self, parent, frac, size=None, thick=None, color=None, text="", sub=""):
+        self.size = size or px(120)
+        self.thick = thick or px(12)
+        super().__init__(parent, width=self.size, height=self.size, bg=parent.cget("bg"),
+                         highlightthickness=0, bd=0)
+        self.color = color or C["accent"]
+        self.set(frac, text, sub)
+
+    def set(self, frac, text="", sub="", color=None):
+        if color:
+            self.color = color
+        self.delete("all")
+        s, t = self.size, self.thick
+        m = t / 2 + 1
+        self.create_oval(m, m, s - m, s - m, outline=C["border"], width=t)
+        f = max(0.0, min(1.0, frac))
+        if f >= 0.999:
+            self.create_oval(m, m, s - m, s - m, outline=self.color, width=t)
+        elif f > 0:
+            self.create_arc(m, m, s - m, s - m, start=90, extent=-360 * f, style="arc", outline=self.color,
+                            width=t)
+        self.create_text(s / 2, s / 2 - (px(7) if sub else 0), text=text, font=(FS, 17 if len(text) < 6 else 13),
+                         fill=C["text"])
+        if sub:
+            self.create_text(s / 2, s / 2 + px(14), text=sub, font=FONT_XS, fill=C["muted"])
+
+
+class Pill(tk.Canvas):
+    """Kleines abgerundetes Label (Status, Woche …)."""
+
+    def __init__(self, parent, text, fg, bg, font=None):
+        self.font = font or FONT_CAP
+        super().__init__(parent, bg=parent.cget("bg"), highlightthickness=0, bd=0)
+        self.set(text, fg, bg)
+
+    def set(self, text, fg, bg):
+        f = tkfont.Font(font=self.font)
+        w = f.measure(text) + px(18)
+        h = f.metrics("linespace") + px(6)
+        self.configure(width=w, height=h)
+        self.delete("all")
+        rounded_rect(self, 0, 0, w, h, h / 2, fill=bg, outline="")
+        self.create_text(w / 2, h / 2, text=text, fill=fg, font=self.font)
+
+
+class Tooltip:
+    def __init__(self, widget, text_fn):
+        self.widget, self.text_fn, self.tip, self._job = widget, text_fn, None, None
+        widget._tips = getattr(widget, "_tips", []) + [self]
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<Button>", self.hide, add="+")
+
+    def _schedule(self, _e=None):
+        self._job = self.widget.after(450, self.show)
+
+    def show(self):
+        self._job = None
+        if not self.widget.winfo_exists():
+            return
+        # nur zeigen, wenn die Maus noch über dem Element ist (nicht über einem offenen Menü)
+        under = self.widget.winfo_containing(*self.widget.winfo_pointerxy())
+        if under is not self.widget:
+            return
+        text = self.text_fn()
+        if not text:
+            return
+        x = self.widget.winfo_rootx() + px(8)
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + px(4)
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{x}+{y}")
+        tk.Label(self.tip, text=text, bg="#1B2438", fg="white", font=FONT_S, padx=px(9), pady=px(5),
+                 justify="left").pack()
+
+    def hide(self, _e=None):
+        if self._job:
+            self.widget.after_cancel(self._job)
+            self._job = None
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
+def button(parent, text, cmd, kind="primary") -> tk.Label:
+    """Flacher Button (Label-basiert, damit er überall gleich aussieht)."""
+    bg_parent = parent.cget("bg")
+    colors = {
+        "primary": (C["accent"], "white", C["accent_dark"]),
+        "ghost": (bg_parent, C["accent"], C["accent_light"]),
+        "danger": (bg_parent, C["bad"], C["bad_bg"]),
+        "soft": (C["accent_light"], C["accent"], tint(C["accent"], 0.75)),
+    }[kind]
+    b = tk.Label(parent, text=text, bg=colors[0], fg=colors[1], font=FONT_B, padx=px(14), pady=px(6),
+                 cursor="hand2")
+    b.bind("<Button-1>", lambda e: cmd())
+    b.bind("<Enter>", lambda e: b.configure(bg=colors[2]))
+    b.bind("<Leave>", lambda e: b.configure(bg=colors[0]))
+    return b
+
+
+class StatTile(RoundCard):
+    def __init__(self, parent, title, value="", sub="", color=None, small=False, bar=None, icon=""):
+        super().__init__(parent, padx=px(18), pady=px(14))
+        i = self.inner
+        top = tk.Frame(i, bg=C["card"])
+        top.pack(fill="x")
+        tk.Label(top, text=title.upper(), bg=C["card"], fg=C["muted"], font=FONT_CAP).pack(side="left")
+        if icon:
+            tk.Label(top, text=icon, bg=C["card"], fg=C["faint"], font=(F, 11)).pack(side="right")
+        self.v = tk.Label(i, text=value, bg=C["card"], fg=color or C["text"],
+                          font=(FS, 15) if small else FONT_BIG, anchor="w")
+        self.v.pack(fill="x", pady=(px(6), px(2)) if small else (px(2), 0))
+        self.s = tk.Label(i, text=sub, bg=C["card"], fg=C["muted"], font=FONT_S, anchor="w", justify="left")
+        self.s.pack(fill="x")
+        self.bar = None
+        if bar is not None:
+            self.bar = Bar(i, bar, height=px(6))
+            self.bar.pack(fill="x", pady=(px(8), 0))
+
+    def set(self, value, sub="", color=None, bar=None):
+        self.v.configure(text=value, fg=color or C["text"])
+        self.s.configure(text=sub)
+        if self.bar is not None and bar is not None:
+            self.bar.set(bar)
+
+
+# ---------------------------------------------------------------- Formular-Dialog
+class FormDialog(tk.Toplevel):
+    """fields: (key, label, kind, extra) mit kind in text|int|float|float_opt|choice|combo|check|date|time."""
+
+    def __init__(self, parent, title, fields, values=None):
+        super().__init__(parent)
+        self.title(title)
+        self.configure(bg=C["card"], padx=px(24), pady=px(20))
+        self.resizable(False, False)
+        self.transient(parent)
+        self.result = None
+        self.fields = fields
+        self.vars = {}
+        values = values or {}
+        tk.Label(self, text=title, bg=C["card"], fg=C["text"], font=FONT_H2).grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, px(12)))
+        for i, (key, label, kind, extra) in enumerate(fields, start=1):
+            tk.Label(self, text=label, bg=C["card"], fg=C["muted"], font=FONT).grid(
+                row=i, column=0, sticky="w", pady=px(5), padx=(0, px(16)))
+            v = values.get(key)
+            if kind == "check":
+                var = tk.BooleanVar(value=bool(v))
+                w = tk.Checkbutton(self, variable=var, bg=C["card"], activebackground=C["card"], bd=0)
+            else:
+                if kind == "date" and isinstance(v, str) and v:
+                    v = model.parse_date(v).strftime("%d.%m.%Y")
+                elif kind in ("float", "float_opt") and v is not None:
+                    v = f"{v:g}"
+                var = tk.StringVar(value="" if v is None else str(v))
+                if kind == "choice":
+                    w = ttk.Combobox(self, textvariable=var, values=extra, state="readonly", width=34)
+                elif kind == "combo":
+                    w = ttk.Combobox(self, textvariable=var, values=extra, width=34)
+                else:
+                    w = ttk.Entry(self, textvariable=var, width=36)
+            w.grid(row=i, column=1, sticky="we" if kind != "check" else "w", pady=px(5))
+            if kind in ("date", "time", "float_opt") and extra:
+                tk.Label(self, text=extra, bg=C["card"], fg=C["faint"], font=FONT_S).grid(
+                    row=i, column=2, sticky="w", padx=(px(8), 0))
+            self.vars[key] = var
+            if i == 1:
+                w.focus_set()
+        bar = tk.Frame(self, bg=C["card"])
+        bar.grid(row=len(fields) + 1, column=0, columnspan=3, sticky="e", pady=(px(18), 0))
+        button(bar, "Abbrechen", self.destroy, "ghost").pack(side="right", padx=(px(8), 0))
+        button(bar, "Speichern", self._ok).pack(side="right")
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_width()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_height()) // 3
+        self.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self.grab_set()
+        self.wait_window()
+
+    def _ok(self):
+        out = {}
+        for key, label, kind, extra in self.fields:
+            raw = self.vars[key].get()
+            if kind == "check":
+                out[key] = bool(raw)
+                continue
+            raw = raw.strip()
+            try:
+                if kind in ("text", "choice", "combo"):
+                    if kind != "combo" and not raw and key == "name":
+                        raise ValueError("darf nicht leer sein")
+                    out[key] = raw
+                elif kind == "int":
+                    out[key] = int(raw)
+                elif kind == "float":
+                    out[key] = float(raw.replace(",", "."))
+                elif kind == "float_opt":
+                    out[key] = float(raw.replace(",", ".")) if raw else None
+                elif kind == "date":
+                    out[key] = dt.datetime.strptime(raw, "%d.%m.%Y").date().isoformat()
+                elif kind == "time":
+                    t = dt.datetime.strptime(raw, "%H:%M")
+                    out[key] = f"{t:%H:%M}"
+            except ValueError:
+                messagebox.showerror("Ungültige Eingabe", f"«{label}» ist nicht gültig.", parent=self)
+                return
+        self.result = out
+        self.destroy()
+
+
+WOCHENTAGE_LANG = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
+MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
+          "November", "Dezember"]
+
+
+# ---------------------------------------------------------------- Haupt-App
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        global S
+        S = max(1.0, self.winfo_fpixels("1i") / 96)
+        init_fonts()
+        self.title("Study App ETH")
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(px(1400), int(sw * 0.92)), min(px(900), int(sh * 0.88))
+        self.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 3)}")
+        self.minsize(min(px(1080), w), min(px(660), h))
+        self.configure(bg=C["bg"])
+        self._styles()
+        self.data = model.load()
+        self.page = ("overview", None)
+        self.sem_tab = 0
+        self._scroll_pos = {}
+        self.refs = {}
+
+        self.sidebar = tk.Frame(self, bg=C["side"], width=px(250))
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
+        self.content = tk.Frame(self, bg=C["bg"])
+        self.content.pack(side="left", fill="both", expand=True)
+        self.bind_all("<MouseWheel>", self._on_wheel)
+        self.render()
+        self.after(300_000, self._tick)
+        if not self.data["semester"]:
+            self.after(300, self._first_start)
+
+    # ------------------------------------------------------------ Grundlagen
+    def _styles(self):
+        st = ttk.Style(self)
+        st.theme_use("clam")
+        st.configure(".", font=FONT, background=C["bg"])
+        st.configure("Treeview", rowheight=px(34), font=FONT, background=C["card"], fieldbackground=C["card"],
+                     foreground=C["text"], bordercolor=C["card"], borderwidth=0, relief="flat")
+        st.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        st.configure("Treeview.Heading", font=FONT_CAP, background=C["card"], foreground=C["muted"],
+                     relief="flat", borderwidth=0, padding=(px(6), px(8)))
+        st.map("Treeview.Heading", background=[("active", C["card"])])
+        st.map("Treeview", background=[("selected", C["accent_light"])], foreground=[("selected", C["text"])])
+        st.configure("Thin.Vertical.TScrollbar", gripcount=0, background="#D3D9E5", troughcolor=C["bg"],
+                     bordercolor=C["bg"], lightcolor="#D3D9E5", darkcolor="#D3D9E5", arrowsize=0,
+                     width=px(8))
+        st.layout("Thin.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+        st.map("Thin.Vertical.TScrollbar", background=[("active", "#B9C1D1")])
+        st.configure("TEntry", padding=px(5), fieldbackground="white", bordercolor=C["border"],
+                     lightcolor=C["border"])
+        st.configure("TCombobox", padding=px(5), bordercolor=C["border"], lightcolor=C["border"])
+
+    def _on_wheel(self, e):
+        """Scrollt den Bereich unter dem Mauszeiger (innerster scrollbarer zuerst)."""
+        w = self.winfo_containing(e.x_root, e.y_root)
+        units = int(-e.delta / 120) * 3
+        while w is not None:
+            if isinstance(w, (ttk.Treeview, tk.Listbox, ttk.Combobox)):
+                return
+            sf = getattr(w, "_scrollframe", None)
+            if sf is not None and sf.can_scroll():
+                sf.scroll(units)
+                return
+            w = w.master
+
+    def save(self, rerender=True):
+        model.save(self.data)
+        if rerender:
+            self.render()
+
+    def _tick(self):
+        # Fristen/Farben hängen von der Uhrzeit ab: regelmässig neu zeichnen, wenn kein Dialog offen ist
+        if not any(isinstance(w, tk.Toplevel) for w in self.winfo_children()):
+            self.render()
+        self.after(300_000, self._tick)
+
+    def sem_by_id(self, sid):
+        return next((s for s in self.data["semester"] if s["id"] == sid), None)
+
+    def go(self, kind, sid=None):
+        if (kind, sid) != self.page:
+            self.sem_tab = 0
+        self.page = (kind, sid)
+        self.render()
+
+    def _remember_scroll(self):
+        for name, sf in self.refs.get("scroll", {}).items():
+            try:
+                self._scroll_pos[(self.page, name)] = sf.canvas.yview()[0]
+            except tk.TclError:
+                pass
+
+    def _restore_scroll(self):
+        sfs = self.refs.get("scroll", {})
+        if not sfs:
+            return
+        self.update_idletasks()
+        for name, sf in sfs.items():
+            pos = self._scroll_pos.get((self.page, name))
+            if pos:
+                sf.canvas.yview_moveto(pos)
+
+    def render(self):
+        self._remember_scroll()
+        self.refs = {"scroll": {}}
+        self._render_sidebar()
+        for w in self.content.winfo_children():
+            w.destroy()
+        kind, sid = self.page
+        sem = self.sem_by_id(sid) if sid else None
+        if kind == "semester" and sem:
+            self._render_semester(sem)
+        else:
+            self.page = ("overview", None)
+            self._render_overview()
+        self._restore_scroll()
+
+    # ------------------------------------------------------------ Sidebar
+    def _render_sidebar(self):
+        for w in self.sidebar.winfo_children():
+            w.destroy()
+        logo = tk.Frame(self.sidebar, bg=C["side"])
+        logo.pack(fill="x", padx=px(22), pady=(px(26), px(22)))
+        mark = tk.Canvas(logo, width=px(34), height=px(34), bg=C["side"], highlightthickness=0)
+        rounded_rect(mark, 0, 0, px(34), px(34), px(9), fill=C["accent"], outline="")
+        mark.create_text(px(17), px(17), text="S", fill="white", font=(FS, 14))
+        mark.pack(side="left")
+        box = tk.Frame(logo, bg=C["side"])
+        box.pack(side="left", padx=(px(10), 0))
+        tk.Label(box, text="Study App", bg=C["side"], fg="white", font=(FS, 14), anchor="w").pack(fill="x")
+        tk.Label(box, text="ETH Zürich", bg=C["side"], fg=C["side_muted"], font=FONT_XS, anchor="w").pack(fill="x")
+
+        def nav(text, kind, sid=None, sub="", frac=None):
+            sel = self.page == (kind, sid)
+            bg = C["side_sel"] if sel else C["side"]
+            row = tk.Frame(self.sidebar, bg=C["side"], cursor="hand2")
+            row.pack(fill="x", padx=(0, px(12)), pady=1)
+            ind = tk.Frame(row, bg=C["accent"] if sel else C["side"], width=px(4))
+            ind.pack(side="left", fill="y")
+            f = tk.Frame(row, bg=bg)
+            f.pack(side="left", fill="x", expand=True, padx=(px(8), 0))
+            l1 = tk.Label(f, text=text, bg=bg, fg="white" if sel else C["side_text"], font=FONT_B if sel else FONT,
+                          anchor="w")
+            l1.pack(fill="x", padx=px(12), pady=(px(7), 0 if sub else px(7)))
+            widgets = [f, l1]
+            if sub:
+                l2 = tk.Label(f, text=sub, bg=bg, fg=C["side_muted"], font=FONT_XS, anchor="w")
+                l2.pack(fill="x", padx=px(12), pady=(0, px(7)))
+                widgets.append(l2)
+            for w in widgets + [row, ind]:
+                w.bind("<Button-1>", lambda e: self.go(kind, sid))
+            if not sel:
+                for w in widgets:
+                    w.bind("<Enter>", lambda e, ws=widgets: [x.configure(bg=C["side_hover"]) for x in ws])
+                    w.bind("<Leave>", lambda e, ws=widgets: [x.configure(bg=C["side"]) for x in ws])
+
+        nav("⌂   Übersicht", "overview")
+        tk.Label(self.sidebar, text="SEMESTER", bg=C["side"], fg=C["side_muted"], font=FONT_CAP,
+                 anchor="w").pack(fill="x", padx=px(24), pady=(px(20), px(6)))
+        summ = model.kp_summary(self.data)
+        for s in self.data["semester"]:
+            ps = summ["per_sem"][s["id"]]
+            nav(s["name"], "semester", s["id"],
+                f"{model.week_label(s)}  ·  {model.fmt_kp(ps['erworben'])}/{model.fmt_kp(ps['moeglich'])} KP")
+        add = tk.Label(self.sidebar, text="＋  Semester hinzufügen", bg=C["side"], fg=C["side_muted"], font=FONT,
+                       anchor="w", cursor="hand2")
+        add.pack(fill="x", padx=px(24), pady=(px(10), 0))
+        add.bind("<Button-1>", lambda e: self.add_semester())
+        add.bind("<Enter>", lambda e: add.configure(fg="white"))
+        add.bind("<Leave>", lambda e: add.configure(fg=C["side_muted"]))
+
+        bottom = tk.Frame(self.sidebar, bg=C["side"])
+        bottom.pack(side="bottom", fill="x", padx=px(24), pady=px(18))
+        for text, cmd in (("⇪  Aus Excel importieren …", self.import_excel),
+                          ("▤  Daten-Ordner öffnen", self.open_data_dir)):
+            l = tk.Label(bottom, text=text, bg=C["side"], fg=C["side_muted"], font=FONT_S, anchor="w",
+                         cursor="hand2")
+            l.pack(fill="x", pady=px(3))
+            l.bind("<Button-1>", lambda e, c=cmd: c())
+            l.bind("<Enter>", lambda e, w=l: w.configure(fg="white"))
+            l.bind("<Leave>", lambda e, w=l: w.configure(fg=C["side_muted"]))
+
+    # ------------------------------------------------------------ Übersicht
+    def _totals(self, now):
+        tot = {"total": 0, "erledigt": 0, "ueberfaellig": 0, "bald": 0}
+        for s in self.data["semester"]:
+            st = model.task_stats(s, now)
+            for k in tot:
+                tot[k] += st[k]
+        return tot
+
+    def _render_overview(self):
+        now = dt.datetime.now()
+        root = tk.Frame(self.content, bg=C["bg"])
+        root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(20)))
+
+        head = tk.Frame(root, bg=C["bg"])
+        head.pack(fill="x")
+        left = tk.Frame(head, bg=C["bg"])
+        left.pack(side="left")
+        today = dt.date.today()
+        tk.Label(left, text=f"{WOCHENTAGE_LANG[today.weekday()]}, {today.day}. {MONATE[today.month - 1]} "
+                            f"{today.year}", bg=C["bg"], fg=C["muted"], font=FONT).pack(anchor="w")
+        tk.Label(left, text="Übersicht", bg=C["bg"], fg=C["text"], font=FONT_H1).pack(anchor="w")
+        button(head, "✎  Studiengang", self.edit_studiengang, "ghost").pack(side="right", anchor="s")
+
+        # --- Kennzahlen
+        summ = model.kp_summary(self.data)
+        tot = self._totals(now)
+        tiles = tk.Frame(root, bg=C["bg"])
+        tiles.pack(fill="x", pady=(px(18), 0))
+        tiles.columnconfigure(0, weight=2, uniform="t")
+        for i in (1, 2, 3):
+            tiles.columnconfigure(i, weight=1, uniform="t")
+
+        hero = RoundCard(tiles, padx=px(22), pady=px(16))
+        hero.grid(row=0, column=0, sticky="nsew", padx=(0, px(14)))
+        ziel = float(self.data["ziel_kp"] or 1)
+        Donut(hero.inner, summ["erworben"] / ziel, size=px(104), thick=px(11), color=C["ok"],
+              text=f"{summ['erworben'] / ziel:.0%}", sub="erworben").pack(side="left")
+        info = tk.Frame(hero.inner, bg=C["card"])
+        info.pack(side="left", fill="both", expand=True, padx=(px(20), 0))
+        tk.Label(info, text="ECTS-PUNKTE", bg=C["card"], fg=C["muted"], font=FONT_CAP).pack(anchor="w")
+        row = tk.Frame(info, bg=C["card"])
+        row.pack(anchor="w")
+        tk.Label(row, text=model.fmt_kp(summ["erworben"]), bg=C["card"], fg=C["text"], font=FONT_BIG).pack(
+            side="left")
+        tk.Label(row, text=f" / {model.fmt_kp(ziel)} KP", bg=C["card"], fg=C["muted"], font=(FS, 13)).pack(
+            side="left", anchor="s", pady=(0, px(5)))
+        tk.Label(info, text=self.data["studiengang"], bg=C["card"], fg=C["muted"], font=FONT_S).pack(anchor="w")
+        tk.Label(info, text=f"{model.fmt_kp(summ['moeglich'])} KP in deinen Semestern geplant", bg=C["card"],
+                 fg=C["muted"], font=FONT_S).pack(anchor="w")
+
+        schnitt = summ["schnitt"]
+        StatTile(tiles, "Gesamtschnitt", model.fmt_note(schnitt) if schnitt else "–",
+                 f"gewichtet über {model.fmt_kp(summ['benotete_kp'])} benotete KP" if schnitt
+                 else "noch keine Noten eingetragen",
+                 C["ok"] if schnitt and schnitt >= 4 else (C["bad"] if schnitt else C["text"]), icon="★").grid(
+            row=0, column=1, sticky="nsew", padx=px(7))
+        t_done = StatTile(tiles, "Aufgaben erledigt", "", "", bar=0, icon="✓")
+        t_done.grid(row=0, column=2, sticky="nsew", padx=px(7))
+        t_over = StatTile(tiles, "Überfällig", "", "", icon="!")
+        t_over.grid(row=0, column=3, sticky="nsew", padx=(px(14), 0))
+        self.refs["tiles"] = (t_done, t_over)
+        self._update_overview_tiles(tot)
+
+        # --- zwei Spalten mit je eigenem Scrollbereich
+        body = tk.Frame(root, bg=C["bg"])
+        body.pack(fill="both", expand=True, pady=(px(22), 0))
+        body.columnconfigure(0, weight=3, uniform="b")
+        body.columnconfigure(1, weight=2, uniform="b")
+        body.rowconfigure(1, weight=1)
+
+        tk.Label(body, text="Semester", bg=C["bg"], fg=C["text"], font=FONT_H2).grid(
+            row=0, column=0, sticky="w", pady=(0, px(10)))
+        sf_l = ScrollFrame(body)
+        sf_l.grid(row=1, column=0, sticky="nsew", padx=(0, px(18)))
+        self.refs["scroll"]["sem"] = sf_l
+        self.refs["semcards"] = {}
+        if not self.data["semester"]:
+            tk.Label(sf_l.inner, text="Noch keine Semester. Links «Semester hinzufügen» oder aus Excel importieren.",
+                     bg=C["bg"], fg=C["muted"], font=FONT).pack(anchor="w")
+        for s in self.data["semester"]:
+            self._semester_card(sf_l.inner, s, summ, now)
+
+        hdr = tk.Frame(body, bg=C["bg"])
+        hdr.grid(row=0, column=1, sticky="we", pady=(0, px(10)))
+        tk.Label(hdr, text="Abgaben", bg=C["bg"], fg=C["text"], font=FONT_H2).pack(side="left")
+        panel = RoundCard(body, padx=px(6), pady=px(8), fill_height=True)
+        panel.grid(row=1, column=1, sticky="nsew")
+        sf_r = ScrollFrame(panel.inner)
+        sf_r.pack(fill="both", expand=True)
+        self.refs["scroll"]["tasks"] = sf_r
+        self._fill_upcoming(sf_r.inner, now)
+
+    def _update_overview_tiles(self, tot):
+        t_done, t_over = self.refs["tiles"]
+        q = tot["erledigt"] / tot["total"] if tot["total"] else 0
+        t_done.set(f"{tot['erledigt']} / {tot['total']}", f"{q:.0%} aller Übungen", bar=q)
+        t_over.set(str(tot["ueberfaellig"]),
+                   f"{tot['bald']} in den nächsten 48 h fällig" if tot["bald"] else
+                   ("Frist verpasst, nachholen" if tot["ueberfaellig"] else "alles im Griff"),
+                   C["bad"] if tot["ueberfaellig"] else C["ok"])
+
+    def _semester_card(self, parent, s, summ, now):
+        c = RoundCard(parent)
+        c.pack(fill="x", pady=(0, px(14)), padx=(0, px(4)))
+        i = c.inner
+        top = tk.Frame(i, bg=C["card"])
+        top.pack(fill="x")
+        title = tk.Label(top, text=s["name"], bg=C["card"], fg=C["text"], font=FONT_H2, cursor="hand2")
+        title.pack(side="left")
+        title.bind("<Button-1>", lambda e: self.go("semester", s["id"]))
+        cw = model.current_week(s)
+        active = 1 <= cw <= s["wochen"]
+        Pill(top, model.week_label(s), C["accent"] if active else C["muted"],
+             C["accent_light"] if active else C["skip_bg"]).pack(side="left", padx=(px(10), 0))
+        button(top, "Öffnen  ›", lambda: self.go("semester", s["id"]), "ghost").pack(side="right")
+
+        ps = summ["per_sem"][s["id"]]
+        st = model.task_stats(s, now)
+        stats = tk.Frame(i, bg=C["card"])
+        stats.pack(fill="x", pady=(px(12), px(12)))
+        stats.columnconfigure(0, weight=1, uniform="s")
+        stats.columnconfigure(1, weight=1, uniform="s")
+        kpf = tk.Frame(stats, bg=C["card"])
+        kpf.grid(row=0, column=0, sticky="we", padx=(0, px(16)))
+        tk.Label(kpf, text=f"{model.fmt_kp(ps['erworben'])} / {model.fmt_kp(ps['moeglich'])} KP",
+                 bg=C["card"], fg=C["text"], font=FONT_B).pack(anchor="w")
+        Bar(kpf, ps["erworben"] / ps["moeglich"] if ps["moeglich"] else 0, height=px(6), color=C["ok"]).pack(
+            fill="x", pady=(px(4), 0))
+        if st["total"]:
+            tf = tk.Frame(stats, bg=C["card"])
+            tf.grid(row=0, column=1, sticky="we")
+            lab = tk.Label(tf, bg=C["card"], font=FONT_B, anchor="w")
+            lab.pack(fill="x")
+            bar = Bar(tf, st["quote"], height=px(6))
+            bar.pack(fill="x", pady=(px(4), 0))
+            self.refs["semcards"][s["id"]] = (lab, bar)
+            self._update_semcard(s, now)
+
+        if not s["faecher"]:
+            tk.Label(i, text="Noch keine Fächer.", bg=C["card"], fg=C["muted"], font=FONT_S).pack(anchor="w")
+            return
+        tbl = tk.Frame(i, bg=C["card"])
+        tbl.pack(fill="x")
+        tbl.columnconfigure(1, weight=1)
+        for col, txt in ((1, "FACH"), (2, "KP"), (3, "NOTE"), (4, "STATUS")):
+            tk.Label(tbl, text=txt, bg=C["card"], fg=C["faint"], font=FONT_CAP,
+                     anchor="w" if col in (1, 4) else "e").grid(row=0, column=col, sticky="we",
+                                                                 padx=(0, px(14)), pady=(0, px(4)))
+        for r, f in enumerate(s["faecher"], start=1):
+            res = model.fach_result(f, summ["blocks"])
+            dot = tk.Canvas(tbl, width=px(8), height=px(8), bg=C["card"], highlightthickness=0)
+            dot.create_oval(0, 0, px(8), px(8), fill=FACH_FARBEN[(r - 1) % len(FACH_FARBEN)], outline="")
+            dot.grid(row=r, column=0, padx=(0, px(10)))
+            tk.Label(tbl, text=f["name"], bg=C["card"], fg=C["text"], font=FONT, anchor="w").grid(
+                row=r, column=1, sticky="we", pady=px(3))
+            tk.Label(tbl, text=model.fmt_kp(f["kp"]), bg=C["card"], fg=C["muted"], font=FONT, anchor="e").grid(
+                row=r, column=2, sticky="e", padx=(0, px(14)))
+            tk.Label(tbl, text=res["note"], bg=C["card"], fg=C["text"], font=FONT_B, anchor="e").grid(
+                row=r, column=3, sticky="e", padx=(0, px(14)))
+            fg, bg = STATUS_FARBE[res["farbe"]]
+            Pill(tbl, res["status"], C[fg], C[bg]).grid(row=r, column=4, sticky="w")
+
+    def _update_semcard(self, s, now):
+        ref = self.refs.get("semcards", {}).get(s["id"])
+        if not ref:
+            return
+        lab, bar = ref
+        st = model.task_stats(s, now)
+        txt = f"Aufgaben {st['erledigt']}/{st['total']}"
+        if st["ueberfaellig"]:
+            txt += f"  ·  {st['ueberfaellig']} überfällig"
+        lab.configure(text=txt, fg=C["bad"] if st["ueberfaellig"] else C["text"])
+        bar.set(st["quote"])
+
+    def _fill_upcoming(self, parent, now):
+        tasks = model.open_tasks(self.data, now, days_ahead=7)
+        over = sorted([t for t in tasks if t["ueberfaellig"]], key=lambda t: t["frist"], reverse=True)
+        soon = [t for t in tasks if not t["ueberfaellig"]]
+        self.refs["sections"] = {}
+        if not tasks:
+            tk.Label(parent, text="Nichts offen in den nächsten 7 Tagen 🎉", bg=C["card"], fg=C["ok"],
+                     font=FONT, pady=px(16)).pack(padx=px(14), anchor="w")
+            return
+        for key, title, items, color in (("over", "Überfällig", over, C["bad"]),
+                                         ("soon", "Nächste 7 Tage", soon, C["accent"])):
+            if not items:
+                continue
+            h = tk.Frame(parent, bg=C["card"])
+            h.pack(fill="x", padx=px(14), pady=(px(10), px(4)))
+            tk.Label(h, text=title.upper(), bg=C["card"], fg=color, font=FONT_CAP).pack(side="left")
+            cnt = Pill(h, str(len(items)), color, tint(color, 0.88))
+            cnt.pack(side="left", padx=(px(8), 0))
+            self.refs["sections"][key] = [cnt, len(items), color, h]
+            for t in items:
+                self._task_row(parent, t, now, key)
+
+    def _task_row(self, parent, t, now, section):
+        row = tk.Frame(parent, bg=C["card"])
+        row.pack(fill="x", padx=px(8), pady=1)
+        over = t["ueberfaellig"]
+        bald = not over and t["frist"] <= now + dt.timedelta(hours=48)
+        col = C["bad"] if over else (C["soon"] if bald else C["accent"])
+        date = tk.Canvas(row, width=px(52), height=px(46), bg=C["card"], highlightthickness=0)
+        rounded_rect(date, 0, 0, px(52), px(46), px(10), fill=tint(col, 0.9), outline="")
+        date.create_text(px(26), px(15), text=model.TAGE[t["frist"].weekday()].upper(), fill=col, font=FONT_CAP)
+        date.create_text(px(26), px(31), text=f"{t['frist']:%d.%m.}", fill=col, font=(FS, 10))
+        date.pack(side="left", padx=(px(6), px(12)), pady=px(5))
+        box = tk.Frame(row, bg=C["card"])
+        box.pack(side="left", fill="x", expand=True)
+        fach = t["fach"]["name"] if t["fach"] else "?"
+        tk.Label(box, text=f"{fach} · {t['typ']['name']}", bg=C["card"], fg=C["text"], font=FONT_B,
+                 anchor="w").pack(fill="x")
+        sub = f"Woche {t['woche']}  ·  fällig {t['frist']:%H:%M}"
+        if t["status"] == "in_arbeit":
+            sub += "  ·  in Arbeit"
+        tk.Label(box, text=sub, bg=C["card"], fg=C["muted"], font=FONT_XS, anchor="w").pack(fill="x")
+
+        chk = tk.Canvas(row, width=px(28), height=px(28), bg=C["card"], highlightthickness=0, cursor="hand2")
+        circ = chk.create_oval(px(2), px(2), px(26), px(26), outline=C["border"], width=px(2), fill=C["card"])
+        mark = chk.create_text(px(14), px(14), text="✓", fill=C["faint"], font=(FS, 10))
+        chk.pack(side="right", padx=(px(8), px(10)))
+        chk.bind("<Enter>", lambda e: (chk.itemconfigure(circ, fill=C["ok_bg"], outline=C["ok"]),
+                                       chk.itemconfigure(mark, fill=C["ok"])))
+        chk.bind("<Leave>", lambda e: (chk.itemconfigure(circ, fill=C["card"], outline=C["border"]),
+                                       chk.itemconfigure(mark, fill=C["faint"])))
+        chk.bind("<Button-1>", lambda e: self._done_from_overview(t, row, section))
+        Tooltip(chk, lambda: "Als erledigt markieren")
+
+    def _done_from_overview(self, t, row, section):
+        model.set_status(t["sem"], t["typ"]["id"], t["woche"], "erledigt")
+        self.save(rerender=False)
+        row.destroy()
+        now = dt.datetime.now()
+        sec = self.refs["sections"].get(section)
+        if sec:
+            sec[1] -= 1
+            if sec[1] <= 0:
+                sec[3].destroy()
+            else:
+                sec[0].set(str(sec[1]), sec[2], tint(sec[2], 0.88))
+        self._update_overview_tiles(self._totals(now))
+        self._update_semcard(t["sem"], now)
+
+    # ------------------------------------------------------------ Semester-Seite
+    def _render_semester(self, s):
+        root = tk.Frame(self.content, bg=C["bg"])
+        root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(18)))
+        head = tk.Frame(root, bg=C["bg"])
+        head.pack(fill="x")
+        left = tk.Frame(head, bg=C["bg"])
+        left.pack(side="left")
+        start = model.parse_date(s["start"])
+        pause = f"  ·  vorlesungsfrei nach Woche {s['pause_nach']}" if s.get("pause_nach") else ""
+        tk.Label(left, text=f"Start {start:%d.%m.%Y}  ·  {s['wochen']} Wochen{pause}", bg=C["bg"], fg=C["muted"],
+                 font=FONT).pack(anchor="w")
+        trow = tk.Frame(left, bg=C["bg"])
+        trow.pack(anchor="w")
+        tk.Label(trow, text=s["name"], bg=C["bg"], fg=C["text"], font=FONT_H1).pack(side="left")
+        cw = model.current_week(s)
+        active = 1 <= cw <= s["wochen"]
+        Pill(trow, model.week_label(s), C["accent"] if active else C["muted"],
+             C["accent_light"] if active else C["skip_bg"], font=FONT_B).pack(side="left", padx=(px(12), 0),
+                                                                              pady=(px(6), 0))
+        button(head, "Löschen", lambda: self.delete_semester(s), "danger").pack(side="right", anchor="s")
+        button(head, "✎  Bearbeiten", lambda: self.edit_semester(s), "ghost").pack(side="right", anchor="s",
+                                                                                   padx=px(4))
+
+        # eigene Tab-Leiste
+        tabbar = tk.Frame(root, bg=C["bg"])
+        tabbar.pack(fill="x", pady=(px(16), 0))
+        tk.Frame(root, bg=C["border"], height=1).pack(fill="x")
+        body = tk.Frame(root, bg=C["bg"])
+        body.pack(fill="both", expand=True, pady=(px(16), 0))
+        frames = [tk.Frame(body, bg=C["bg"]) for _ in range(3)]
+        builders = [self._tab_aufgaben, self._tab_faecher, self._tab_fristen]
+        built = [False, False, False]
+        tabs = []
+
+        def show(idx):
+            self.sem_tab = idx
+            for k, (lab, line) in enumerate(tabs):
+                sel = k == idx
+                lab.configure(fg=C["accent"] if sel else C["muted"], font=FONT_B if sel else FONT)
+                line.configure(bg=C["accent"] if sel else C["bg"])
+            for k, fr in enumerate(frames):
+                if k == idx:
+                    if not built[k]:
+                        builders[k](fr, s)
+                        built[k] = True
+                    fr.pack(fill="both", expand=True)
+                else:
+                    fr.pack_forget()
+
+        for k, name in enumerate(("Aufgaben", "Fächer & ECTS", "Übungen & Fristen")):
+            t = tk.Frame(tabbar, bg=C["bg"], cursor="hand2")
+            t.pack(side="left", padx=(0, px(26)))
+            lab = tk.Label(t, text=name, bg=C["bg"], font=FONT, cursor="hand2")
+            lab.pack(pady=(0, px(8)))
+            line = tk.Frame(t, height=px(3), bg=C["bg"])
+            line.pack(fill="x")
+            for w in (t, lab):
+                w.bind("<Button-1>", lambda e, k=k: show(k))
+            tabs.append((lab, line))
+        self._show_tab = show
+        show(self.sem_tab)
+
+    # --- Aufgaben-Raster
+    def _tab_aufgaben(self, parent, s):
+        now = dt.datetime.now()
+        typen = s["aufgaben_typen"]
+        sf = ScrollFrame(parent)
+        sf.pack(fill="both", expand=True)
+        self.refs["scroll"]["grid"] = sf
+        root = tk.Frame(sf.inner, bg=C["bg"])
+        root.pack(fill="both", expand=True, padx=(0, px(6)), pady=(0, px(10)))
+        if not typen:
+            c = RoundCard(root)
+            c.pack(fill="x")
+            tk.Label(c.inner, text="Für dieses Semester sind noch keine Übungen erfasst.", bg=C["card"],
+                     fg=C["text"], font=FONT_B).pack(anchor="w")
+            tk.Label(c.inner, text="Lege zuerst Fächer an und füge dann im Tab «Übungen & Fristen» die "
+                     "wöchentlichen Abgaben hinzu (z. B. Serie, Dienstag 14:00 der Folgewoche).",
+                     bg=C["card"], fg=C["muted"], font=FONT_S).pack(anchor="w", pady=(px(4), px(12)))
+            button(c.inner, "Zu «Übungen & Fristen»  ›", lambda: self._show_tab(2), "soft").pack(anchor="w")
+            return
+
+        refs = {"cells": {}, "hdr": {}, "week": {}, "fach": {}}
+        self.refs["grid"] = refs
+        tiles = tk.Frame(root, bg=C["bg"])
+        tiles.pack(fill="x", pady=(0, px(16)))
+        for i in range(5):
+            tiles.columnconfigure(i, weight=1, uniform="t")
+        t_prog = StatTile(tiles, "Fortschritt", bar=0, icon="◔")
+        t_prog.grid(row=0, column=0, sticky="nsew", padx=(0, px(7)))
+        t_work = StatTile(tiles, "In Arbeit", icon="◐")
+        t_work.grid(row=0, column=1, sticky="nsew", padx=px(7))
+        t_over = StatTile(tiles, "Überfällig", icon="!")
+        t_over.grid(row=0, column=2, sticky="nsew", padx=px(7))
+        cw = model.current_week(s)
+        StatTile(tiles, "Aktuelle Woche", model.week_label(s),
+                 f"Themen ab {model.week_start(s, cw):%d.%m.%Y}" if 1 <= cw <= s["wochen"] else "", icon="◷"
+                 ).grid(row=0, column=3, sticky="nsew", padx=px(7))
+        t_next = StatTile(tiles, "Nächste Frist", small=True, icon="⏰")
+        t_next.grid(row=0, column=4, sticky="nsew", padx=(px(7), 0))
+        refs["tiles"] = (t_prog, t_work, t_over, t_next)
+
+        card = RoundCard(root, padx=px(16), pady=px(16))
+        card.pack(fill="x")
+        g = card.inner
+        tk.Label(g, text="WOCHE", bg=C["card"], fg=C["faint"], font=FONT_CAP).grid(
+            row=0, column=0, rowspan=2, sticky="sw", padx=px(4), pady=(0, px(6)))
+        tk.Label(g, text="THEMEN AB", bg=C["card"], fg=C["faint"], font=FONT_CAP).grid(
+            row=0, column=1, rowspan=2, sticky="sw", padx=px(4), pady=(0, px(6)))
+        fach_ids = [f["id"] for f in s["faecher"]]
+        col = 2
+        i = 0
+        while i < len(typen):
+            fid = typen[i]["fach_id"]
+            j = i
+            while j < len(typen) and typen[j]["fach_id"] == fid:
+                j += 1
+            fach = model.find_fach(s, fid)
+            farbe = FACH_FARBEN[(fach_ids.index(fid) if fid in fach_ids else 0) % len(FACH_FARBEN)]
+            band = tk.Frame(g, bg=tint(farbe, 0.86))
+            band.grid(row=0, column=col, columnspan=j - i, sticky="we", padx=px(2))
+            tk.Frame(band, bg=farbe, height=px(3)).pack(fill="x")
+            tk.Label(band, text=fach["name"] if fach else "?", bg=tint(farbe, 0.86), fg=tint(farbe, -0.0),
+                     font=FONT_B, pady=px(4)).pack(fill="x")
+            for k in range(i, j):
+                typ = typen[k]
+                lab = tk.Label(g, bg=C["card"], font=FONT_S, pady=px(5))
+                lab.grid(row=1, column=col + k - i, sticky="we", padx=px(2), pady=(0, px(4)))
+                refs["hdr"][typ["id"]] = lab
+                self._update_hdr(s, typ, now)
+                Tooltip(lab, lambda typ=typ: f"Abgabe: Woche n+{typ['offset']}, {typ['tag']} {typ['zeit']}")
+            col += j - i
+            i = j
+        tk.Label(g, text="WOCHE %", bg=C["card"], fg=C["faint"], font=FONT_CAP).grid(
+            row=0, column=col, rowspan=2, sticky="sw", padx=(px(12), px(4)), pady=(0, px(6)))
+        for c_ in range(2, col):
+            g.columnconfigure(c_, weight=1, minsize=px(84))
+
+        for w in range(1, s["wochen"] + 1):
+            r = w + 1
+            is_now = w == cw
+            rbg = C["week_bg"] if is_now else C["card"]
+            tk.Label(g, text=str(w), bg=rbg, fg=C["accent"] if is_now else C["text"], font=FONT_B, width=4).grid(
+                row=r, column=0, sticky="nsew", pady=px(2))
+            tk.Label(g, text=f"{model.week_start(s, w):%d.%m.}", bg=rbg, fg=C["muted"], font=FONT_S, width=8).grid(
+                row=r, column=1, sticky="nsew", pady=px(2))
+            for k, typ in enumerate(typen):
+                lab = tk.Label(g, font=FONT_S, cursor="hand2", pady=px(6))
+                lab.grid(row=r, column=2 + k, sticky="nsew", padx=px(2), pady=px(2))
+                refs["cells"][(typ["id"], w)] = lab
+                self._style_cell(s, typ, w, now)
+                lab.bind("<Button-1>", lambda e, typ=typ, w=w, lab=lab: self._status_menu(s, typ, w, lab))
+                lab.bind("<Button-3>", lambda e, typ=typ, w=w, lab=lab: self._status_menu(s, typ, w, lab))
+                fach = model.find_fach(s, typ["fach_id"])
+                Tooltip(lab, lambda typ=typ, w=w, fach=fach:
+                        f"{fach['name'] if fach else ''} · {typ['name']} · Woche {w}\n"
+                        f"Frist: {model.fmt_dt(model.deadline(s, typ, w))}")
+            box = tk.Frame(g, bg=rbg)
+            box.grid(row=r, column=col, sticky="nsew", padx=(px(12), 0), pady=px(2))
+            bar = Bar(box, 0, width=px(46), height=px(6))
+            bar.pack(side="left", padx=(px(6), px(6)), pady=px(12))
+            pct = tk.Label(box, bg=rbg, fg=C["muted"], font=FONT_S, width=5, anchor="w")
+            pct.pack(side="left")
+            refs["week"][w] = (bar, pct)
+            self._update_week(s, w, now)
+
+        tk.Label(root, text="Fortschritt pro Fach", bg=C["bg"], fg=C["text"], font=FONT_H2).pack(
+            anchor="w", pady=(px(22), px(10)))
+        c2 = RoundCard(root)
+        c2.pack(fill="x")
+        g2 = c2.inner
+        g2.columnconfigure(6, weight=1)
+        for k, txt in ((1, "FACH"), (2, "KP"), (3, "ERLEDIGT"), (4, "OFFEN"), (5, "ÜBERFÄLLIG"), (6, "FORTSCHRITT")):
+            tk.Label(g2, text=txt, bg=C["card"], fg=C["faint"], font=FONT_CAP, anchor="w").grid(
+                row=0, column=k, sticky="we", padx=(0, px(18)), pady=(0, px(6)))
+        fids = []
+        for typ in typen:
+            if typ["fach_id"] not in fids:
+                fids.append(typ["fach_id"])
+        for r, fid in enumerate(fids, start=1):
+            fach = model.find_fach(s, fid)
+            farbe = FACH_FARBEN[(fach_ids.index(fid) if fid in fach_ids else 0) % len(FACH_FARBEN)]
+            dot = tk.Canvas(g2, width=px(8), height=px(8), bg=C["card"], highlightthickness=0)
+            dot.create_oval(0, 0, px(8), px(8), fill=farbe, outline="")
+            dot.grid(row=r, column=0, padx=(0, px(10)))
+            tk.Label(g2, text=fach["name"] if fach else "?", bg=C["card"], fg=C["text"], font=FONT, anchor="w").grid(
+                row=r, column=1, sticky="we", padx=(0, px(18)), pady=px(4))
+            tk.Label(g2, text=model.fmt_kp(fach["kp"]) if fach else "–", bg=C["card"], fg=C["muted"], font=FONT,
+                     anchor="w").grid(row=r, column=2, sticky="we", padx=(0, px(18)))
+            labs = []
+            for k in (3, 4, 5):
+                l = tk.Label(g2, bg=C["card"], font=FONT, anchor="w")
+                l.grid(row=r, column=k, sticky="we", padx=(0, px(18)))
+                labs.append(l)
+            bar = Bar(g2, 0, height=px(8), color=farbe)
+            bar.grid(row=r, column=6, sticky="we", padx=(0, px(12)))
+            pct = tk.Label(g2, bg=C["card"], fg=C["text"], font=FONT_B, width=5, anchor="e")
+            pct.grid(row=r, column=7, sticky="e")
+            refs["fach"][fid] = (*labs, bar, pct)
+            self._update_fach(s, fid, now)
+
+        legend = tk.Frame(root, bg=C["bg"])
+        legend.pack(anchor="w", pady=(px(14), 0))
+        for state, txt in (("erledigt", "Erledigt"), ("in_arbeit", "In Arbeit"), ("offen", "Offen"),
+                           ("bald", "in 48 h fällig"), ("ueberfaellig", "Frist verpasst"), ("entfaellt", "Entfällt")):
+            bg, fg, _ = CELL_STYLE[state]
+            Pill(legend, txt, C[fg], C[bg] if state != "offen" else C["border"]).pack(side="left", padx=(0, px(6)))
+        tk.Label(legend, text="   Klick auf ein Feld öffnet die Status-Auswahl.", bg=C["bg"], fg=C["muted"],
+                 font=FONT_S).pack(side="left")
+        self._update_grid_tiles(s, now)
+
+    # Teil-Aktualisierungen (kein Neuaufbau der Seite)
+    def _style_cell(self, s, typ, w, now):
+        lab = self.refs["grid"]["cells"][(typ["id"], w)]
+        state = model.cell_state(s, typ, w, now)
+        bg, fg, text = CELL_STYLE[state]
+        if text is None:
+            st = model.get_status(s, typ["id"], w)
+            text = "!  In Arbeit" if st == "in_arbeit" else "!  Offen"
+        lab.configure(text=text, bg=C[bg], fg=C[fg], font=FONT_B if state == "ueberfaellig" else FONT_S)
+
+    def _update_hdr(self, s, typ, now):
+        lab = self.refs["grid"]["hdr"][typ["id"]]
+        soon = any(model.cell_state(s, typ, w, now) == "bald" for w in range(1, s["wochen"] + 1))
+        lab.configure(text=("⏰ " if soon else "") + typ["name"], bg=C["soon_bg"] if soon else C["card"],
+                      fg=C["soon"] if soon else C["muted"])
+
+    def _update_week(self, s, w, now):
+        bar, pct = self.refs["grid"]["week"][w]
+        st = model.task_stats(s, now, weeks=[w])
+        bar.set(st["quote"], C["ok"] if st["quote"] >= 1 else C["accent"])
+        pct.configure(text=f"{st['quote']:.0%}")
+
+    def _update_fach(self, s, fid, now):
+        ref = self.refs["grid"]["fach"].get(fid)
+        if not ref:
+            return
+        l_done, l_open, l_over, bar, pct = ref
+        fs = model.task_stats(s, now, fach_id=fid)
+        l_done.configure(text=str(fs["erledigt"]), fg=C["text"])
+        l_open.configure(text=str(fs["offen"] + fs["in_arbeit"]), fg=C["text"])
+        l_over.configure(text=str(fs["ueberfaellig"]), fg=C["bad"] if fs["ueberfaellig"] else C["text"])
+        bar.set(fs["quote"])
+        pct.configure(text=f"{fs['quote']:.0%}")
+
+    def _update_grid_tiles(self, s, now):
+        t_prog, t_work, t_over, t_next = self.refs["grid"]["tiles"]
+        st = model.task_stats(s, now)
+        t_prog.set(f"{st['quote']:.0%}", f"{st['erledigt']} von {st['total']} Aufgaben", bar=st["quote"])
+        t_work.set(str(st["in_arbeit"]), "angefangen", C["warn"] if st["in_arbeit"] else C["text"])
+        t_over.set(str(st["ueberfaellig"]), "Frist verpasst, nachholen" if st["ueberfaellig"] else "alles im Griff",
+                   C["bad"] if st["ueberfaellig"] else C["ok"])
+        t_next.set(model.fmt_dt(st["naechste"]) if st["naechste"] else "–", st["naechste_text"] or "nichts mehr offen")
+
+    def _status_menu(self, s, typ, w, lab):
+        """Dropdown mit allen Status direkt unter dem angeklickten Feld."""
+        m = tk.Menu(self, tearoff=0, font=FONT, bg=C["card"], fg=C["text"], activebackground=C["accent_light"],
+                    activeforeground=C["text"], bd=0, relief="flat")
+        m.add_command(label=f"Frist: {model.fmt_dt(model.deadline(s, typ, w))}", state="disabled")
+        m.add_separator()
+        for tip in getattr(lab, "_tips", []):
+            tip.hide()
+        cur = model.get_status(s, typ["id"], w)
+        for key in model.STATUS:
+            label = model.STATUS_LABEL[key] + ("   ✔" if key == cur else "")
+            m.add_command(label=label, command=lambda k=key: self._set_cell(s, typ, w, k))
+        m.tk_popup(lab.winfo_rootx(), lab.winfo_rooty() + lab.winfo_height())
+
+    def _set_cell(self, s, typ, w, status):
+        model.set_status(s, typ["id"], w, status)
+        self.save(rerender=False)
+        now = dt.datetime.now()
+        self._style_cell(s, typ, w, now)
+        self._update_hdr(s, typ, now)
+        self._update_week(s, w, now)
+        self._update_fach(s, typ["fach_id"], now)
+        self._update_grid_tiles(s, now)
+
+    # --- Fächer & ECTS
+    def _tree(self, parent, cols, heads, widths, first=("Fach", 280), stretch_col=None):
+        holder = RoundCard(parent, padx=px(8), pady=px(8), fill_height=True)
+        frame = holder.inner
+        tv = ttk.Treeview(frame, columns=cols, show="tree headings", selectmode="browse")
+        tv.heading("#0", text=first[0].upper(), anchor="w")
+        tv.column("#0", width=px(first[1]), anchor="w")
+        for c_, h, wd in zip(cols, heads, widths):
+            left = c_ in ("block", "status", "bem", "name", "regel", "bsp")
+            tv.heading(c_, text=h.upper(), anchor="w" if left else "center")
+            tv.column(c_, width=px(wd), anchor="w" if left else "center", stretch=c_ == stretch_col)
+        tv.tag_configure("ok", foreground=C["ok"])
+        tv.tag_configure("bad", foreground=C["bad"])
+        tv.tag_configure("alt", background=C["row_alt"])
+        sf_sb = ttk.Scrollbar(frame, orient="vertical", command=tv.yview, style="Thin.Vertical.TScrollbar")
+        tv.configure(yscrollcommand=sf_sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sf_sb.pack(side="right", fill="y")
+        return holder, tv
+
+    def _toolbar(self, parent, title, sub, actions):
+        bar = tk.Frame(parent, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, px(12)))
+        box = tk.Frame(bar, bg=C["bg"])
+        box.pack(side="left")
+        tk.Label(box, text=title, bg=C["bg"], fg=C["text"], font=FONT_H2).pack(anchor="w")
+        if sub:
+            tk.Label(box, text=sub, bg=C["bg"], fg=C["muted"], font=FONT_S).pack(anchor="w")
+        for text, cmd, kind in reversed(actions):
+            button(bar, text, cmd, kind).pack(side="right", padx=(px(4), 0), anchor="s")
+
+    def _tab_faecher(self, parent, s):
+        summ = model.kp_summary(self.data)
+        ps = summ["per_sem"][s["id"]]
+        holder = {}
+
+        def selected():
+            sel = holder["tv"].selection()
+            return model.find_fach(s, sel[0]) if sel else None
+
+        self._toolbar(parent, f"{model.fmt_kp(ps['erworben'])} von {model.fmt_kp(ps['moeglich'])} KP erworben",
+                      "Doppelklick auf ein Fach zum Bearbeiten",
+                      [("↑", lambda: self.move_fach(s, selected(), -1), "ghost"),
+                       ("↓", lambda: self.move_fach(s, selected(), 1), "ghost"),
+                       ("✎  Bearbeiten", lambda: self.edit_fach(s, selected()), "ghost"),
+                       ("Löschen", lambda: self.delete_fach(s, selected()), "danger"),
+                       ("＋  Fach hinzufügen", lambda: self.edit_fach(s, None), "primary")])
+
+        blocks = sorted({f.get("block") for f in s["faecher"] if f.get("block")})
+        if blocks:
+            info = tk.Frame(parent, bg=C["bg"])
+            info.pack(side="bottom", fill="x", pady=(px(12), 0))
+            for b in blocks:
+                bi = summ["blocks"][b]
+                if bi["bestanden"]:
+                    txt, fg, bg = f"✓ bestanden · Ø {bi['schnitt']:.2f}", C["ok"], C["ok_bg"]
+                elif bi["vollstaendig"]:
+                    txt, fg, bg = f"✕ nicht bestanden · Ø {bi['schnitt']:.2f}", C["bad"], C["bad_bg"]
+                elif bi["schnitt"] is not None:
+                    need = bi["noetig"]
+                    extra = ("rechnerisch schon sicher" if need is not None and need <= 1 else
+                             f"nötig in offenen Fächern: Ø {need:.2f}" if need is not None else "")
+                    txt, fg, bg = f"bisher Ø {bi['schnitt']:.2f} · {extra}", C["accent"], C["accent_light"]
+                else:
+                    txt, fg, bg = "noch keine Noten", C["muted"], C["skip_bg"]
+                row = tk.Frame(info, bg=C["bg"])
+                row.pack(fill="x", pady=px(2))
+                tk.Label(row, text=f"{b}  ({model.fmt_kp(bi['kp'])} KP)", bg=C["bg"], fg=C["text"],
+                         font=FONT_B).pack(side="left")
+                Pill(row, txt, fg, bg, font=FONT_S).pack(side="left", padx=(px(10), 0))
+            tk.Label(info, text="Ein Block ist bestanden, wenn alle Fächer benotet sind und der KP-gewichtete Schnitt "
+                     "≥ 4.0 ist – erst dann zählen die KP. Endnote = Prüfungsnote + Bonus, auf 0.25 gerundet.",
+                     bg=C["bg"], fg=C["muted"], font=FONT_S).pack(anchor="w", pady=(px(6), 0))
+
+        card, tv = self._tree(parent, ("kp", "pruef", "bonus", "end", "block", "status", "bem"),
+                              ("KP", "Prüfung", "Bonus", "Endnote", "Prüfungsblock", "Status", "Bemerkung"),
+                              (50, 90, 70, 80, 180, 170, 260), stretch_col="bem")
+        card.pack(fill="both", expand=True)
+        holder["tv"] = tv
+        for n, f in enumerate(s["faecher"]):
+            res = model.fach_result(f, summ["blocks"])
+            if f.get("benotet", True):
+                pruef = model.fmt_note(f["pruefungsnote"]) if f.get("pruefungsnote") is not None else "–"
+                bonus = f"+{f['bonus']:.2f}".rstrip("0").rstrip(".") if f.get("bonus") else "–"
+            else:
+                pruef, bonus = "unbenotet", "–"
+            tags = [res["farbe"]] + (["alt"] if n % 2 else [])
+            tv.insert("", "end", iid=f["id"], text="  " + f["name"], tags=tags,
+                      values=(model.fmt_kp(f["kp"]), pruef, bonus, res["note"], f.get("block") or "einzeln",
+                              res["status"], f.get("bemerkung", "")))
+        tv.bind("<Double-1>", lambda e: self.edit_fach(s, selected()) if tv.identify_row(e.y) else None)
+
+    # --- Übungen & Fristen
+    def _tab_fristen(self, parent, s):
+        holder = {}
+
+        def selected():
+            sel = holder["tv"].selection()
+            return next((t for t in s["aufgaben_typen"] if t["id"] == sel[0]), None) if sel else None
+
+        self._toolbar(parent, "Wöchentliche Übungen und Abgabefristen",
+                      "«Woche n+1, Di 14:00» heisst: Abgabe am Dienstag der Folgewoche um 14:00. "
+                      "Die vorlesungsfreie Woche wird übersprungen.",
+                      [("↑", lambda: self.move_typ(s, selected(), -1), "ghost"),
+                       ("↓", lambda: self.move_typ(s, selected(), 1), "ghost"),
+                       ("✎  Bearbeiten", lambda: self.edit_typ(s, selected()), "ghost"),
+                       ("Löschen", lambda: self.delete_typ(s, selected()), "danger"),
+                       ("＋  Übung hinzufügen", lambda: self.edit_typ(s, None), "primary")])
+        card, tv = self._tree(parent, ("name", "regel", "bsp"), ("Übung", "Abgabe", "Beispiel Woche 1"),
+                              (190, 240, 260), first=("Fach", 260), stretch_col="bsp")
+        card.pack(fill="both", expand=True)
+        holder["tv"] = tv
+        for n, t in enumerate(s["aufgaben_typen"]):
+            fach = model.find_fach(s, t["fach_id"])
+            regel = (f"Woche n+{t['offset']}, {t['tag']} {t['zeit']}" if t["offset"]
+                     else f"gleiche Woche, {t['tag']} {t['zeit']}")
+            tv.insert("", "end", iid=t["id"], text="  " + (fach["name"] if fach else "?"),
+                      tags=["alt"] if n % 2 else [],
+                      values=(t["name"], regel, model.fmt_dt(model.deadline(s, t, 1))))
+        tv.bind("<Double-1>", lambda e: self.edit_typ(s, selected()) if tv.identify_row(e.y) else None)
+
+    # ------------------------------------------------------------ Aktionen
+    def _need(self, item, what):
+        if item is None:
+            messagebox.showinfo("Nichts ausgewählt", f"Bitte zuerst {what} in der Liste auswählen.", parent=self)
+            return False
+        return True
+
+    def edit_studiengang(self):
+        d = FormDialog(self, "Studiengang", [
+            ("studiengang", "Studiengang", "text", None),
+            ("ziel_kp", "KP für den Abschluss", "float", None),
+        ], {"studiengang": self.data["studiengang"], "ziel_kp": self.data["ziel_kp"]})
+        if d.result:
+            self.data.update(d.result)
+            self.save()
+
+    def _semester_fields(self):
+        return [
+            ("name", "Name", "text", None),
+            ("start", "Semesterstart (Montag Woche 1)", "date", "TT.MM.JJJJ"),
+            ("pause_nach", "Vorlesungsfreie Woche nach Woche", "int", None),
+            ("wochen", "Anzahl Semesterwochen", "int", None),
+        ]
+
+    def add_semester(self):
+        n = len(self.data["semester"]) + 1
+        last = self.data["semester"][-1] if self.data["semester"] else None
+        start = model.parse_date(last["start"]) + dt.timedelta(weeks=26) if last else dt.date.today()
+        start -= dt.timedelta(days=start.weekday())
+        d = FormDialog(self, "Neues Semester", self._semester_fields(),
+                       {"name": f"{n}. Semester", "start": start.isoformat(), "pause_nach": 0, "wochen": 14})
+        if d.result:
+            s = model.new_semester(d.result["name"], model.parse_date(d.result["start"]),
+                                   d.result["pause_nach"], max(1, d.result["wochen"]))
+            self.data["semester"].append(s)
+            self.page = ("semester", s["id"])
+            self.sem_tab = 1
+            self.save()
+
+    def edit_semester(self, s):
+        d = FormDialog(self, "Semester bearbeiten", self._semester_fields(), s)
+        if d.result:
+            if d.result["wochen"] < 1:
+                return
+            s.update(d.result)
+            self.save()
+
+    def delete_semester(self, s):
+        if messagebox.askyesno("Semester löschen",
+                               f"«{s['name']}» mit allen Fächern, Noten und Aufgaben wirklich löschen?",
+                               icon="warning", parent=self):
+            self.data["semester"].remove(s)
+            self.page = ("overview", None)
+            self.save()
+
+    def _blocks(self):
+        return sorted({f.get("block") for _, f in model.all_faecher(self.data) if f.get("block")})
+
+    def edit_fach(self, s, f):
+        fields = [
+            ("name", "Fach", "text", None),
+            ("kp", "KP (ECTS)", "float", None),
+            ("benotet", "Benotet (Note 1–6)", "check", None),
+            ("pruefungsnote", "Prüfungsnote", "float_opt", "leer = noch keine"),
+            ("bonus", "Bonus", "float_opt", "z. B. 0.25"),
+            ("bestanden", "Bestanden (nur unbenotete)", "check", None),
+            ("block", "Prüfungsblock", "combo", [""] + self._blocks()),
+            ("bemerkung", "Bemerkung", "text", None),
+        ]
+        vals = f or {"benotet": True, "kp": 4}
+        d = FormDialog(self, "Fach bearbeiten" if f else "Neues Fach", fields, vals)
+        if not d.result:
+            return
+        r = d.result
+        if r["pruefungsnote"] is not None and not 1 <= r["pruefungsnote"] <= 6:
+            messagebox.showerror("Ungültige Note", "Die Note muss zwischen 1 und 6 liegen.", parent=self)
+            return
+        if f is None:
+            f = model.new_fach(r["name"], r["kp"])
+            s["faecher"].append(f)
+        f.update(r)
+        self.save()
+
+    def delete_fach(self, s, f):
+        if not self._need(f, "ein Fach"):
+            return
+        n = sum(1 for t in s["aufgaben_typen"] if t["fach_id"] == f["id"])
+        extra = f"\nDazu gehören {n} Übungen im Aufgaben-Tracker, die auch gelöscht werden." if n else ""
+        if messagebox.askyesno("Fach löschen", f"«{f['name']}» wirklich löschen?{extra}", icon="warning",
+                               parent=self):
+            s["faecher"].remove(f)
+            for t in [t for t in s["aufgaben_typen"] if t["fach_id"] == f["id"]]:
+                s["aufgaben_typen"].remove(t)
+                s["status"].pop(t["id"], None)
+            self.save()
+
+    def move_fach(self, s, f, d):
+        if not self._need(f, "ein Fach"):
+            return
+        lst = s["faecher"]
+        i = lst.index(f)
+        j = i + d
+        if 0 <= j < len(lst):
+            lst[i], lst[j] = lst[j], lst[i]
+            self.save()
+
+    def edit_typ(self, s, t):
+        if not s["faecher"]:
+            messagebox.showinfo("Keine Fächer", "Lege zuerst im Tab «Fächer & ECTS» ein Fach an.", parent=self)
+            return
+        names = [f["name"] for f in s["faecher"]]
+        fields = [
+            ("fach", "Fach", "choice", names),
+            ("name", "Übung", "text", None),
+            ("offset", "Abgabe in Woche n +", "int", None),
+            ("tag", "Wochentag", "choice", model.TAGE),
+            ("zeit", "Uhrzeit", "time", "HH:MM"),
+        ]
+        if t:
+            fach = model.find_fach(s, t["fach_id"])
+            vals = dict(t, fach=fach["name"] if fach else names[0])
+        else:
+            vals = {"fach": names[0], "name": "Serie", "offset": 1, "tag": "Fr", "zeit": "23:59"}
+        d = FormDialog(self, "Übung bearbeiten" if t else "Neue Übung", fields, vals)
+        if not d.result:
+            return
+        r = d.result
+        fach = next(f for f in s["faecher"] if f["name"] == r.pop("fach"))
+        if t is None:
+            t = model.new_aufgaben_typ(fach["id"], r["name"])
+            # neben den anderen Übungen desselben Fachs einfügen
+            idx = max((i for i, x in enumerate(s["aufgaben_typen"]) if x["fach_id"] == fach["id"]), default=None)
+            if idx is None:
+                s["aufgaben_typen"].append(t)
+            else:
+                s["aufgaben_typen"].insert(idx + 1, t)
+        t.update(r, fach_id=fach["id"])
+        self.save()
+
+    def delete_typ(self, s, t):
+        if not self._need(t, "eine Übung"):
+            return
+        if messagebox.askyesno("Übung löschen", f"«{t['name']}» samt allen Status-Einträgen löschen?",
+                               icon="warning", parent=self):
+            s["aufgaben_typen"].remove(t)
+            s["status"].pop(t["id"], None)
+            self.save()
+
+    def move_typ(self, s, t, d):
+        if not self._need(t, "eine Übung"):
+            return
+        lst = s["aufgaben_typen"]
+        i = lst.index(t)
+        j = i + d
+        if 0 <= j < len(lst):
+            lst[i], lst[j] = lst[j], lst[i]
+            self.save()
+
+    def open_data_dir(self):
+        model.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        os.startfile(model.DATA_DIR)
+
+    def import_excel(self, path=None):
+        from . import excel_import
+        path = path or filedialog.askopenfilename(parent=self, title="ETH_Tracker.xlsx wählen",
+                                                  filetypes=[("Excel", "*.xlsx")])
+        if not path:
+            return
+        if self.data["semester"] and not messagebox.askyesno(
+                "Daten ersetzen?", "Der Import ersetzt alle Daten in der App durch die Daten aus dem Excel.\n"
+                                   "Der bisherige Stand wird als daten.vor-import.json gesichert. Fortfahren?",
+                icon="warning", parent=self):
+            return
+        try:
+            new = excel_import.import_workbook(path)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Import fehlgeschlagen", f"Die Datei konnte nicht gelesen werden:\n{e}", parent=self)
+            return
+        if model.DATA_FILE.exists():
+            model.DATA_FILE.replace(model.DATA_DIR / "daten.vor-import.json")
+        self.data = new
+        self.page = ("overview", None)
+        self.save()
+
+    def _first_start(self):
+        default = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", "ETH_Tracker.xlsx")
+        if not os.path.exists(default):
+            default = os.path.join(os.path.expanduser("~"), "Desktop", "ETH_Tracker.xlsx")
+        if os.path.exists(default) and messagebox.askyesno(
+                "Willkommen", f"Soll ich deine bisherigen Daten aus\n{default}\nübernehmen?", parent=self):
+            self.import_excel(default)
+
+
+def main():
+    try:  # scharfe Darstellung auf hochauflösenden Bildschirmen
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:  # noqa: BLE001
+        pass
+    App().mainloop()
