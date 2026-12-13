@@ -20,6 +20,12 @@ pythonw StudyApp.pyw
 
 Die App ist keine eigene .exe, sondern ein Python-Skript. Deshalb blockiert die Windows-Funktion «Intelligente App-Steuerung» sie nicht.
 
+## Anonyme Nutzungszählung
+
+Beim ersten Start fragt die App, ob sie anonym mitzählen darf. Bei Ja sendet sie alle 5 Minuten eine zufällige ID und die App-Version an einen kleinen Cloudflare Worker ([server/](server/)), beim Schliessen eine Abmeldung. Es werden keine Namen, Noten oder Aufgaben übertragen. Ausschalten kann man das jederzeit unten in der Seitenleiste.
+
+Die Zahlen («gerade offen», «heute», «gesamt») gibt der Server nur mit einem geheimen Admin-Schlüssel heraus. Den hat nur der Ersteller, als `admin.json` im Daten-Ordner. Diese Datei ist nie im Repo. Einrichtung des Servers: siehe [server/setup.ps1](server/setup.ps1), Prüfung: `python server\check.py`.
+
 ## Daten
 
 Deine Daten liegen in `Dokumente\StudyAppETH\daten.json`, nicht im Repo. Beim Start wird eine Sicherung `daten.backup.json` angelegt.

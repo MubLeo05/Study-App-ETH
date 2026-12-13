@@ -1,0 +1,11 @@
+name = "study-app-eth"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "study-app-eth"
+database_id = "03d0b672-2421-4b2a-bba8-245e330a7bcc"
+
+# Der Admin-Schluessel ist ein Cloudflare-Secret (wrangler secret put ADMIN_TOKEN)
+# und steht absichtlich NICHT in dieser Datei.

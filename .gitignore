@@ -3,3 +3,10 @@ __pycache__/
 # Persönliche Daten nie ins (öffentliche) Repo
 daten*.json
 *.xlsx
+# Geheimer Admin-Schlüssel und Zähl-ID gehören nie ins Repo
+admin.json
+telemetrie.json
+.dev.vars
+# Cloudflare/Node
+server/.wrangler/
+node_modules/

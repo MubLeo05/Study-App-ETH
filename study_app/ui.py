@@ -7,7 +7,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
-from . import model
+from . import model, telemetry
 
 # ---------------------------------------------------------------- Skalierung
 S = 1.0  # Bildschirm-Skalierung (wird beim Start aus der DPI gesetzt)
@@ -427,10 +427,26 @@ class App(tk.Tk):
         self.content = tk.Frame(self, bg=C["bg"])
         self.content.pack(side="left", fill="both", expand=True)
         self.bind_all("<MouseWheel>", self._on_wheel)
+
+        # anonyme Nutzungszählung + Live-Anzeige (nur für den Ersteller)
+        self.tcfg = telemetry.load_config()
+        self.hb = telemetry.Heartbeat(self.tcfg)
+        self.admin_token = telemetry.admin_token() if telemetry.TELEMETRY_URL else None
+        self._live = None  # letzte Zahlen vom Server
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
         self.render()
         self.after(300_000, self._tick)
-        if not self.data["semester"] and not self.data.get("willkommen_erledigt"):
+        first = not self.data["semester"] and not self.data.get("willkommen_erledigt")
+        if first:
             self.after(300, self._first_start)
+        if telemetry.TELEMETRY_URL:
+            if self.tcfg["erlaubt"] is None:
+                self.after(2500 if first else 800, self._ask_telemetry)
+            else:
+                self.hb.start()
+        if self.admin_token:
+            self.after(500, self._poll_live)
 
     # ------------------------------------------------------------ Grundlagen
     def _styles(self):
@@ -575,9 +591,13 @@ class App(tk.Tk):
 
         bottom = tk.Frame(self.sidebar, bg=C["side"])
         bottom.pack(side="bottom", fill="x", padx=px(24), pady=px(18))
-        for text, cmd in (("⇪  Aus Excel importieren …", self.import_excel),
-                          ("↺  Neu beginnen (ohne Daten) …", self.reset_data),
-                          ("▤  Daten-Ordner öffnen", self.open_data_dir)):
+        items = [("⇪  Aus Excel importieren …", self.import_excel),
+                 ("↺  Neu beginnen (ohne Daten) …", self.reset_data),
+                 ("▤  Daten-Ordner öffnen", self.open_data_dir)]
+        if telemetry.TELEMETRY_URL:
+            on = self.tcfg.get("erlaubt") is True
+            items.append((f"{'◉' if on else '○'}  Anonyme Zählung: {'an' if on else 'aus'}", self.toggle_telemetry))
+        for text, cmd in items:
             l = tk.Label(bottom, text=text, bg=C["side"], fg=C["side_muted"], font=FONT_S, anchor="w",
                          cursor="hand2")
             l.pack(fill="x", pady=px(3))
@@ -608,6 +628,15 @@ class App(tk.Tk):
                             f"{today.year}", bg=C["bg"], fg=C["muted"], font=FONT).pack(anchor="w")
         tk.Label(left, text="Übersicht", bg=C["bg"], fg=C["text"], font=FONT_H1).pack(anchor="w")
         button(head, "✎  Studiengang", self.edit_studiengang, "ghost").pack(side="right", anchor="s")
+        if self.admin_token:
+            # Nur sichtbar mit admin.json (Ersteller)
+            live = tk.Label(head, bg=C["ok_bg"], fg=C["ok"], font=FONT_B, padx=px(12), pady=px(6), cursor="hand2")
+            live.pack(side="right", anchor="s", padx=(0, px(10)))
+            live.bind("<Button-1>", lambda e: self._poll_live(once=True))
+            Tooltip(live, lambda: "Nur du siehst diese Zahl (Admin-Schlüssel in admin.json).\n"
+                                  "Klick = sofort aktualisieren")
+            self.refs["live"] = live
+            self._show_live()
 
         # --- Kennzahlen
         summ = model.kp_summary(self.data)
@@ -1413,6 +1442,69 @@ class App(tk.Tk):
         self.data["willkommen_erledigt"] = True
         self.page = ("overview", None)
         self.save()
+
+    # ------------------------------------------------------------ Nutzungszählung
+    def _ask_telemetry(self):
+        ok = messagebox.askyesno(
+            "Anonyme Nutzungszählung",
+            "Darf die App anonym mitzählen, dass sie gerade benutzt wird?\n\n"
+            "Dabei wird alle 5 Minuten nur eine zufällige ID und die App-Version gesendet – "
+            "keine Namen, Noten oder Aufgaben. Ohne Internet passiert nichts.\n\n"
+            "Du kannst das jederzeit unten in der Seitenleiste ändern.", parent=self)
+        self.tcfg["erlaubt"] = bool(ok)
+        telemetry.save_config(self.tcfg)
+        if ok:
+            self.hb.start()
+        self._render_sidebar()
+
+    def toggle_telemetry(self):
+        self.tcfg["erlaubt"] = not (self.tcfg.get("erlaubt") is True)
+        telemetry.save_config(self.tcfg)
+        if self.tcfg["erlaubt"]:
+            self.hb.start()
+        else:
+            self.hb.stop(say_bye=True)
+        self._render_sidebar()
+
+    def _poll_live(self, once=False):
+        import threading
+
+        box = {}
+
+        def work():  # läuft im Hintergrund, fasst Tk nicht an
+            try:
+                box["data"] = telemetry.fetch_stats(self.admin_token)
+            except Exception as e:  # noqa: BLE001
+                box["data"] = {"fehler": str(e)}
+
+        def check():  # läuft im Hauptthread
+            if "data" in box:
+                self._live = box["data"]
+                self._show_live()
+            else:
+                self.after(200, check)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(200, check)
+        if not once:
+            self.after(60_000, self._poll_live)
+
+    def _show_live(self):
+        lab = self.refs.get("live")
+        if lab is None or not lab.winfo_exists():
+            return
+        d = self._live
+        if d is None:
+            lab.configure(text="●  Live: lädt …", bg=C["skip_bg"], fg=C["muted"])
+        elif "fehler" in d:
+            lab.configure(text="●  Live: nicht erreichbar", bg=C["skip_bg"], fg=C["muted"])
+        else:
+            lab.configure(text=f"●  {d['online']} gerade offen  ·  {d['heute']} heute  ·  {d['total']} gesamt",
+                          bg=C["ok_bg"], fg=C["ok"])
+
+    def _on_close(self):
+        self.hb.stop(say_bye=True)
+        self.destroy()
 
     def reset_data(self):
         """Alle Daten leeren und von null beginnen (mit Sicherung des alten Stands)."""
