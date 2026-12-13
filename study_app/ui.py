@@ -429,7 +429,7 @@ class App(tk.Tk):
         self.bind_all("<MouseWheel>", self._on_wheel)
         self.render()
         self.after(300_000, self._tick)
-        if not self.data["semester"]:
+        if not self.data["semester"] and not self.data.get("willkommen_erledigt"):
             self.after(300, self._first_start)
 
     # ------------------------------------------------------------ Grundlagen
@@ -576,6 +576,7 @@ class App(tk.Tk):
         bottom = tk.Frame(self.sidebar, bg=C["side"])
         bottom.pack(side="bottom", fill="x", padx=px(24), pady=px(18))
         for text, cmd in (("⇪  Aus Excel importieren …", self.import_excel),
+                          ("↺  Neu beginnen (ohne Daten) …", self.reset_data),
                           ("▤  Daten-Ordner öffnen", self.open_data_dir)):
             l = tk.Label(bottom, text=text, bg=C["side"], fg=C["side_muted"], font=FONT_S, anchor="w",
                          cursor="hand2")
@@ -768,8 +769,8 @@ class App(tk.Tk):
             tk.Label(parent, text="Nichts offen in den nächsten 7 Tagen 🎉", bg=C["card"], fg=C["ok"],
                      font=FONT, pady=px(16)).pack(padx=px(14), anchor="w")
             return
-        for key, title, items, color in (("over", "Überfällig", over, C["bad"]),
-                                         ("soon", "Nächste 7 Tage", soon, C["accent"])):
+        for key, title, items, color in (("soon", "Nächste 7 Tage", soon, C["accent"]),
+                                         ("over", "Überfällig", over, C["bad"])):
             if not items:
                 continue
             h = tk.Frame(parent, bg=C["card"])
@@ -1409,16 +1410,40 @@ class App(tk.Tk):
         if model.DATA_FILE.exists():
             model.DATA_FILE.replace(model.DATA_DIR / "daten.vor-import.json")
         self.data = new
+        self.data["willkommen_erledigt"] = True
         self.page = ("overview", None)
         self.save()
 
+    def reset_data(self):
+        """Alle Daten leeren und von null beginnen (mit Sicherung des alten Stands)."""
+        if not messagebox.askyesno(
+                "Neu beginnen",
+                "Alle Semester, Fächer, Noten und Aufgaben werden aus der App entfernt, damit du von null "
+                "beginnen kannst.\n\nDer bisherige Stand wird vorher als «daten.vor-neustart.json» im "
+                "Daten-Ordner gesichert. Fortfahren?", icon="warning", parent=self):
+            return
+        if model.DATA_FILE.exists():
+            model.DATA_FILE.replace(model.DATA_DIR / "daten.vor-neustart.json")
+        self.data = model.empty_data()
+        self.data["willkommen_erledigt"] = True
+        self.page = ("overview", None)
+        self.save()
+        self.edit_studiengang()
+        messagebox.showinfo("Los geht's", "Lege jetzt links mit «＋ Semester hinzufügen» dein erstes Semester an. "
+                                          "Danach fügst du im Tab «Fächer & ECTS» die Fächer und im Tab "
+                                          "«Übungen & Fristen» die wöchentlichen Abgaben hinzu.", parent=self)
+
     def _first_start(self):
+        self.data["willkommen_erledigt"] = True
         default = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", "ETH_Tracker.xlsx")
         if not os.path.exists(default):
             default = os.path.join(os.path.expanduser("~"), "Desktop", "ETH_Tracker.xlsx")
         if os.path.exists(default) and messagebox.askyesno(
-                "Willkommen", f"Soll ich deine bisherigen Daten aus\n{default}\nübernehmen?", parent=self):
+                "Willkommen", f"Soll ich deine bisherigen Daten aus\n{default}\nübernehmen?\n\n"
+                              "«Nein» startet mit einer leeren App.", parent=self):
             self.import_excel(default)
+        else:
+            self.save()
 
 
 def main():
@@ -1427,4 +1452,15 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:  # noqa: BLE001
         pass
-    App().mainloop()
+    try:
+        app = App()
+    except Exception as e:  # noqa: BLE001
+        # Ohne Konsole (pythonw) wäre ein Absturz sonst unsichtbar
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("Study App konnte nicht starten",
+                             f"Fehler beim Starten:\n{e}\n\nDeine Daten: {model.DATA_FILE}\n"
+                             f"Eine Sicherung liegt im selben Ordner (daten.backup.json).")
+        root.destroy()
+        return
+    app.mainloop()

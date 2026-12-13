@@ -85,7 +85,7 @@ def new_aufgaben_typ(fach_id: str, name: str, offset: int = 1, tag: str = "So", 
 def load() -> dict:
     if not DATA_FILE.exists():
         return empty_data()
-    with open(DATA_FILE, encoding="utf-8") as f:
+    with open(DATA_FILE, encoding="utf-8-sig") as f:  # -sig: verträgt auch Dateien aus dem Editor (BOM)
         data = json.load(f)
     # Beim Start eine Sicherung des letzten Stands behalten
     try:
