@@ -51,7 +51,7 @@ def save_config(cfg: dict) -> None:
 def _post(path: str, payload: dict, timeout: float = 5) -> None:
     req = urllib.request.Request(TELEMETRY_URL.rstrip("/") + path, data=json.dumps(payload).encode(),
                                  headers={"content-type": "application/json",
-                                          "user-agent": f"StudyApp/{VERSION}"}, method="POST")
+                                          "user-agent": f"Polytracker/{VERSION}"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout):
         pass
 
@@ -102,6 +102,6 @@ def admin_token() -> str | None:
 def fetch_stats(token: str) -> dict:
     req = urllib.request.Request(TELEMETRY_URL.rstrip("/") + "/stats",
                                  headers={"authorization": f"Bearer {token}",
-                                          "user-agent": f"StudyApp/{VERSION}"})
+                                          "user-agent": f"Polytracker/{VERSION}"})
     with urllib.request.urlopen(req, timeout=8) as r:
         return json.loads(r.read().decode())

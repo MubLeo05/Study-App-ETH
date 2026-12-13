@@ -1,4 +1,4 @@
-"""Startet die Study App ETH ohne Konsolenfenster (mit pythonw.exe)."""
+"""Startet Polytracker ohne Konsolenfenster (mit pythonw.exe)."""
 import os
 import sys
 

@@ -1,13 +1,18 @@
-"""Tkinter-Oberfläche der Study App ETH."""
+"""Tkinter-Oberfläche von Polytracker."""
 from __future__ import annotations
 
 import datetime as dt
 import os
+from pathlib import Path
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
 from . import model, telemetry
+
+APP_NAME = "Polytracker"
+APP_ID = "Polytracker.Desktop"  # eigene Taskleisten-Gruppe (sonst erscheint das Python-Symbol)
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
 # ---------------------------------------------------------------- Skalierung
 S = 1.0  # Bildschirm-Skalierung (wird beim Start aus der DPI gesetzt)
@@ -19,19 +24,26 @@ def px(n: float) -> int:
 
 
 # ---------------------------------------------------------------- Farben & Schriften
+# Farben nach dem ETH-Erscheinungsbild:
+#   ETH-Blau #215CAF · Petrol #007894 · Grün #627313 · Bronze #8E6713 · Rot #B7352D · Purpur #A30774 · Grau #6F6F6F
+ETH = {"blau": "#215CAF", "petrol": "#007894", "gruen": "#627313", "bronze": "#8E6713", "rot": "#B7352D",
+       "purpur": "#A30774", "grau": "#6F6F6F"}
 C = {
-    "bg": "#F4F6FB", "card": "#FFFFFF", "border": "#E4E8F1", "shadow": "#E9EDF5", "text": "#14213D",
-    "muted": "#6E7891", "faint": "#A3ABBD", "row_alt": "#F8FAFD",
-    "side": "#0F1F3D", "side_hover": "#1A2E55", "side_sel": "#223A6B", "side_text": "#E8EEFA",
-    "side_muted": "#8D9CBC",
-    "accent": "#3B6FE0", "accent_dark": "#1F407A", "accent_light": "#EAF0FD",
-    "ok": "#1E8E5A", "ok_bg": "#E3F4EA", "bad": "#D93A3A", "bad_bg": "#FDECEC",
-    "warn": "#D9730D", "warn_bg": "#FFF1E0", "soon": "#A86A00", "soon_bg": "#FFF5D6",
-    "skip": "#9AA3B5", "skip_bg": "#F1F3F7", "week_bg": "#EAF0FD",
+    "bg": "#F3F5F8", "card": "#FFFFFF", "border": "#E1E5EB", "shadow": "#E7EBF0", "text": "#1A2433",
+    "muted": ETH["grau"], "faint": "#A2A7AE", "row_alt": "#F7F9FB",
+    # Seitenleiste: dunkles ETH-Blau
+    "side": "#102C57", "side_hover": "#173A6E", "side_sel": "#1F4A88", "side_text": "#E7EEF8",
+    "side_muted": "#93A7C6",
+    "accent": ETH["blau"], "accent_dark": "#184885", "accent_light": "#E6EEF8",
+    "ok": ETH["gruen"], "ok_bg": "#E9EED6",          # erledigt / bestanden
+    "bad": ETH["rot"], "bad_bg": "#F8E4E2",          # überfällig / nicht bestanden
+    "warn": ETH["purpur"], "warn_bg": "#F6E4F0",     # in Arbeit
+    "soon": ETH["bronze"], "soon_bg": "#F6EBCF",     # in den nächsten 48 h fällig
+    "skip": "#A2A7AE", "skip_bg": "#F0F2F5", "week_bg": "#E6EEF8",
 }
-# Farbe pro Fach (Index in der Fächerliste des Semesters)
-FACH_FARBEN = ["#3B6FE0", "#8E5CD9", "#E0663B", "#1E9E8F", "#D9488A", "#B8901A", "#4F8A3B", "#5A6B8C",
-               "#C24E4E", "#2F86B8"]
+# Farbe pro Fach (Index in der Fächerliste des Semesters): ETH-Palette und ihre 80-%-Töne
+FACH_FARBEN = [ETH["blau"], ETH["petrol"], ETH["gruen"], ETH["bronze"], ETH["rot"], ETH["purpur"],
+               "#4D7DBF", "#3393A9", "#81904A", "#6F6F6F"]
 
 F = "Segoe UI"
 FS = "Segoe UI Semibold"
@@ -617,7 +629,9 @@ class App(tk.Tk):
         global S
         S = max(1.0, self.winfo_fpixels("1i") / 96)
         init_fonts()
-        self.title("Study App ETH")
+        self.title(APP_NAME)
+        self._logo_img = None
+        self._set_icons()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         w, h = min(px(1400), int(sw * 0.92)), min(px(900), int(sh * 0.88))
         self.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 3)}")
@@ -667,6 +681,22 @@ class App(tk.Tk):
             self.after(500, self._poll_live)
 
     # ------------------------------------------------------------ Grundlagen
+    def _set_icons(self):
+        """Logo für Fenster, Taskleiste (Alt+Tab) und Seitenleiste."""
+        try:
+            imgs = [tk.PhotoImage(file=str(ASSETS / f"polytracker-{s}.png")) for s in (256, 64, 32)]
+            self.iconphoto(True, *imgs)
+            self._icon_imgs = imgs  # Referenz halten, sonst räumt Python die Bilder weg
+            ico = ASSETS / "polytracker.ico"
+            if ico.exists():
+                # .ico direkt am Fenster: daraus nimmt Windows das grosse Symbol für die Taskleiste
+                self.iconbitmap(str(ico))
+                self.iconbitmap(default=str(ico))
+            # Seitenleiste: passende Grösse wählen (64 px bei hoher Skalierung, sonst 32 px)
+            self._logo_img = imgs[1] if S >= 1.4 else imgs[2]
+        except (tk.TclError, OSError):
+            self._logo_img = None
+
     def _styles(self):
         st = ttk.Style(self)
         st.theme_use("clam")
@@ -933,14 +963,13 @@ class App(tk.Tk):
         self.side_parent = parent
         logo = tk.Frame(parent, bg=C["side"])
         logo.pack(fill="x", padx=px(22), pady=(px(26), px(22)))
-        mark = tk.Canvas(logo, width=px(34), height=px(34), bg=C["side"], highlightthickness=0)
-        rounded_rect(mark, 0, 0, px(34), px(34), px(9), fill=C["accent"], outline="")
-        mark.create_text(px(17), px(17), text="S", fill="white", font=(FS, 14))
-        mark.pack(side="left")
+        if self._logo_img is not None:
+            tk.Label(logo, image=self._logo_img, bg=C["side"], bd=0).pack(side="left")
         box = tk.Frame(logo, bg=C["side"])
-        box.pack(side="left", padx=(px(10), 0))
-        tk.Label(box, text="Study App", bg=C["side"], fg="white", font=(FS, 14), anchor="w").pack(fill="x")
-        tk.Label(box, text="ETH Zürich", bg=C["side"], fg=C["side_muted"], font=FONT_XS, anchor="w").pack(fill="x")
+        box.pack(side="left", padx=(px(12), 0))
+        tk.Label(box, text=APP_NAME, bg=C["side"], fg="white", font=(FS, 15), anchor="w").pack(fill="x")
+        tk.Label(box, text="Studium im Griff · ETH", bg=C["side"], fg=C["side_muted"], font=FONT_XS,
+                 anchor="w").pack(fill="x")
 
         def nav(text, kind, sid=None, sub=""):
             key = (kind, sid)
@@ -2023,13 +2052,18 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:  # noqa: BLE001
         pass
+    try:  # Taskleiste zeigt das Polytracker-Logo statt des Python-Symbols
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         app = App()
     except Exception as e:  # noqa: BLE001
         # Ohne Konsole (pythonw) wäre ein Absturz sonst unsichtbar
         root = tk.Tk()
         root.withdraw()
-        messagebox.showerror("Study App konnte nicht starten",
+        messagebox.showerror(f"{APP_NAME} konnte nicht starten",
                              f"Fehler beim Starten:\n{e}\n\nDeine Daten: {model.DATA_FILE}\n"
                              f"Eine Sicherung liegt im selben Ordner (daten.backup.json).")
         root.destroy()

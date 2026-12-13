@@ -1,24 +1,31 @@
-# Study-App-ETH
+<img src="assets/polytracker-128.png" width="72" align="right" alt="Polytracker-Logo">
 
-Desktop-App (offline, ohne Browser) als Ersatz für den Excel-Tracker «ETH_Tracker.xlsx».
+# Polytracker
+
+Desktop-App für das Studium an der ETH (offline, ohne Browser), als Ersatz für den Excel-Tracker «ETH_Tracker.xlsx».
 
 - **Übersicht:** alle Semester mit Fächern, KP, Noten und Status, gesammelte ECTS, Gesamtschnitt, überfällige und bald fällige Übungen.
 - **Pro Semester:**
-  - **Aufgaben:** Wochenraster aller Übungen. Klick wechselt den Status, die Farben zeigen Fristen an.
+  - **Aufgaben:** Wochenraster aller Übungen. Ein Klick öffnet die Status-Auswahl, die Farben zeigen Fristen an.
   - **Fächer & ECTS:** Fächer, KP, Prüfungsnote, Bonus und Prüfungsblock bearbeiten oder hinzufügen.
   - **Übungen & Fristen:** wöchentliche Abgaben und ihre Regeln (z. B. «Woche n+1, Di 14:00»).
 - **Prüfungsblöcke:** Ein Block ist bestanden, wenn alle Fächer benotet sind und der KP-gewichtete Schnitt ≥ 4.0 ist (auch über mehrere Semester hinweg).
+- **Semester abschliessen:** Sind alle Noten eingetragen, wandert das Semester ins Archiv.
+
+Die Farben folgen dem ETH-Erscheinungsbild (ETH-Blau, Petrol, Grün, Bronze, Rot, Purpur). Polytracker ist ein privates Projekt und kein offizielles Angebot der ETH Zürich.
 
 ## Starten
 
 Voraussetzung ist Python 3 mit tkinter (`winget install --id Python.Python.3.13 -e --source winget`).
-Gestartet wird über die Desktop-Verknüpfung «Study App ETH» oder so:
+Gestartet wird über die Desktop-Verknüpfung «Polytracker» oder so:
 
 ```powershell
-pythonw StudyApp.pyw
+pythonw Polytracker.pyw
 ```
 
 Die App ist keine eigene .exe, sondern ein Python-Skript. Deshalb blockiert die Windows-Funktion «Intelligente App-Steuerung» sie nicht.
+
+Das Logo wird mit `python tools\make_icon.py` erzeugt und liegt in [assets/](assets/).
 
 ## Anonyme Nutzungszählung
 
@@ -28,5 +35,5 @@ Die Zahlen («gerade offen», «heute», «gesamt») gibt der Server nur mit ein
 
 ## Daten
 
-Deine Daten liegen in `Dokumente\StudyAppETH\daten.json`, nicht im Repo. Beim Start wird eine Sicherung `daten.backup.json` angelegt.
-Über «Aus Excel importieren …» in der Seitenleiste kannst du die Daten jederzeit neu aus dem Excel übernehmen.
+Die Daten liegen in `Dokumente\StudyAppETH\daten.json`, nicht im Repo. Der Ordnername bleibt aus Kompatibilitätsgründen gleich. Beim Start wird eine Sicherung `daten.backup.json` angelegt.
+Über «Aus Excel importieren …» in der Seitenleiste lassen sich die Daten jederzeit neu aus dem Excel übernehmen.

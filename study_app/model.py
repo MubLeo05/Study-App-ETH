@@ -1,4 +1,4 @@
-"""Datenmodell, Speichern/Laden und alle Berechnungen der Study App.
+"""Datenmodell, Speichern/Laden und alle Berechnungen von Polytracker.
 
 Die Daten liegen als JSON in  Dokumente\\StudyAppETH\\daten.json  (nicht im Repo).
 """
