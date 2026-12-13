@@ -593,10 +593,10 @@ class App(tk.Tk):
 
         # Archiv-Ordner: abgeschlossene Semester, aufklappbar
         archiv = model.archived_semester(self.data)
-        if archiv:
+        if True:  # Archiv-Ordner immer zeigen, auch wenn noch leer
             in_archiv = self.page[0] == "archiv" or (
                 self.page[0] == "semester" and any(s["id"] == self.page[1] for s in archiv))
-            offen = getattr(self, "archiv_offen", False) or in_archiv
+            offen = in_archiv and bool(archiv)
             tk.Label(self.sidebar, text="ARCHIV", bg=C["side"], fg=C["side_muted"], font=FONT_CAP,
                      anchor="w").pack(fill="x", padx=px(24), pady=(px(20), px(6)))
             nav(f"{'▾' if offen else '▸'}   🗀  Abgeschlossen ({len(archiv)})", "archiv")
@@ -924,6 +924,19 @@ class App(tk.Tk):
         elif model.noten_vollstaendig(s):
             button(head, "✓  Semester abschliessen", lambda: self.finish_semester(s), "primary").pack(
                 side="right", anchor="s", padx=px(4))
+        else:
+            # grau, solange Noten fehlen – Klick zeigt, welche
+            n = len(model.fehlende_noten(s))
+            if s["faecher"]:
+                txt = f"✓  Abschliessen  ·  noch {n} {'Note fehlt' if n == 1 else 'Noten fehlen'}"
+            else:
+                txt = "✓  Abschliessen  ·  noch keine Fächer"
+            b = tk.Label(head, text=txt, bg=C["skip_bg"], fg=C["faint"], font=FONT_B, padx=px(14), pady=px(6),
+                         cursor="hand2")
+            b.pack(side="right", anchor="s", padx=px(4))
+            b.bind("<Button-1>", lambda e: self.finish_semester(s))
+            Tooltip(b, lambda: "Fehlende Noten:\n• " + "\n• ".join(model.fehlende_noten(s))
+                    if model.fehlende_noten(s) else "Noch keine Fächer erfasst")
 
         # Hinweis-Banner
         if archived:
@@ -1369,8 +1382,14 @@ class App(tk.Tk):
 
     def finish_semester(self, s):
         if not model.noten_vollstaendig(s):
-            fehlt = ", ".join(model.fehlende_noten(s))
-            messagebox.showinfo("Noch nicht alle Noten", f"Es fehlen noch Noten bei: {fehlt}", parent=self)
+            fehlt = model.fehlende_noten(s)
+            if fehlt:
+                msg = ("Ein Semester kann abgeschlossen werden, sobald jedes Fach eine Note hat "
+                       "(unbenotete Fächer: «bestanden»).\n\nEs fehlen noch:\n• " + "\n• ".join(fehlt)
+                       + "\n\nNoten trägst du im Tab «Fächer & ECTS» ein (Doppelklick auf ein Fach).")
+            else:
+                msg = "Dieses Semester hat noch keine Fächer."
+            messagebox.showinfo("Noch nicht alle Noten", msg, parent=self)
             return
         schnitt = model.sem_schnitt(s)
         kp = model.kp_summary(self.data)["per_sem"][s["id"]]["erworben"]
