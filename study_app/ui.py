@@ -2047,6 +2047,64 @@ class App(tk.Tk):
             self.save()
 
 
+def _set_relaunch(win):
+    """Sagt Windows, wie Polytracker neu gestartet wird.
+
+    Ohne das merkt sich ein Taskleisten-Pin nur "pythonw.exe" (ohne Skript):
+    das Logo fehlt und der Pin öffnet nichts. Mit diesen Fenster-Eigenschaften
+    pinnt Windows den richtigen Befehl samt Logo.
+    """
+    import ctypes
+    import sys
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("d1", ctypes.c_ulong), ("d2", ctypes.c_ushort),
+                    ("d3", ctypes.c_ushort), ("d4", ctypes.c_ubyte * 8)]
+
+        def __init__(self, s):
+            super().__init__()
+            ctypes.oledll.ole32.CLSIDFromString(ctypes.c_wchar_p(s), ctypes.byref(self))
+
+    class PROPERTYKEY(ctypes.Structure):
+        _fields_ = [("fmtid", GUID), ("pid", wintypes.DWORD)]
+
+    class PROPVARIANT(ctypes.Structure):
+        _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort),
+                    ("r3", ctypes.c_ushort), ("val", ctypes.c_void_p), ("pad", ctypes.c_void_p)]
+
+    fmt = GUID("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}")  # System.AppUserModel.*
+    exe = Path(sys.executable)
+    if exe.name.lower() == "python.exe" and (exe.parent / "pythonw.exe").exists():
+        exe = exe.parent / "pythonw.exe"  # ohne schwarzes Konsolenfenster
+    script = ASSETS.parent / "Polytracker.pyw"
+    werte = [  # Reihenfolge: Neustart-Infos zuerst, die ID zuletzt
+        (2, f'"{exe}" "{script}"'),            # RelaunchCommand
+        (4, APP_NAME),                         # RelaunchDisplayNameResource
+        (3, str(ASSETS / "polytracker.ico")),  # RelaunchIconResource
+        (5, APP_ID),                           # ID
+    ]
+
+    hwnd = int(win.wm_frame(), 16)
+    store = ctypes.c_void_p()
+    iid = GUID("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")  # IPropertyStore
+    ctypes.oledll.shell32.SHGetPropertyStoreForWindow(
+        wintypes.HWND(hwnd), ctypes.byref(iid), ctypes.byref(store))
+    vtbl = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    set_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(PROPERTYKEY),
+                                   ctypes.POINTER(PROPVARIANT))(vtbl[6])
+    commit = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p)(vtbl[7])
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+    try:
+        for pid, text in werte:
+            buf = ctypes.create_unicode_buffer(text)
+            pv = PROPVARIANT(vt=31, val=ctypes.cast(buf, ctypes.c_void_p).value)  # VT_LPWSTR
+            set_value(store, ctypes.byref(PROPERTYKEY(fmt, pid)), ctypes.byref(pv))
+        commit(store)
+    finally:
+        release(store)
+
+
 def main():
     try:  # scharfe Darstellung auf hochauflösenden Bildschirmen
         import ctypes
@@ -2069,4 +2127,9 @@ def main():
                              f"Eine Sicherung liegt im selben Ordner (daten.backup.json).")
         root.destroy()
         return
+    try:  # Anheften an die Taskleiste: richtigen Startbefehl und Logo hinterlegen
+        app.update_idletasks()
+        _set_relaunch(app)
+    except Exception:  # noqa: BLE001
+        pass
     app.mainloop()
