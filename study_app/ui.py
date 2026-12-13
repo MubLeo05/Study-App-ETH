@@ -228,6 +228,215 @@ class Pill(tk.Canvas):
         self.create_text(w / 2, h / 2, text=text, fill=fg, font=self.font)
 
 
+class TaskGrid(tk.Canvas):
+    """Wochenraster aller Übungen als EINE Zeichenfläche.
+
+    Früher war jede Zelle ein eigenes Label (über 200 Fensterchen) – das machte Seitenwechsel und
+    Maximieren langsam. Hier wird alles gezeichnet; Klicks und Tooltips laufen über Koordinaten.
+    """
+
+    def __init__(self, parent, s, cw, fach_ids, on_click):
+        self.s, self.cw, self.on_click = s, cw, on_click
+        self.typen = s["aufgaben_typen"]
+        self.fach_ids = fach_ids
+        self.col0, self.col1, self.colL = px(48), px(72), px(118)
+        self.h1, self.h2, self.rowh, self.gap = px(32), px(30), px(36), px(2)
+        height = self.h1 + self.h2 + px(6) + s["wochen"] * self.rowh
+        super().__init__(parent, bg=C["card"], highlightthickness=0, bd=0, height=height)
+        self.cells, self.hdrs, self.weeks = {}, {}, {}
+        self._width = 0
+        self._tip = None
+        self._tip_job = None
+        self._hover = None
+        self.bind("<Configure>", self._on_configure)
+        self.bind("<Button-1>", self._click)
+        self.bind("<Button-3>", self._click)
+        self.bind("<Motion>", self._motion)
+        self.bind("<Leave>", lambda e: self._set_hover(None))
+
+    # --- Geometrie
+    def _cell_w(self):
+        n = max(1, len(self.typen))
+        return max(px(84), (self._width - self.col0 - self.col1 - self.colL) / n)
+
+    def _x(self, k):
+        return self.col0 + self.col1 + k * self._cell_w()
+
+    def _y(self, w):
+        return self.h1 + self.h2 + px(6) + (w - 1) * self.rowh
+
+    def _hit(self, x, y):
+        """-> ("cell", k, w) | ("hdr", k) | None"""
+        n = len(self.typen)
+        x0 = self.col0 + self.col1
+        if not n or x < x0 or x >= x0 + n * self._cell_w():
+            return None
+        k = int((x - x0) // self._cell_w())
+        if self.h1 <= y < self.h1 + self.h2:
+            return ("hdr", k)
+        top = self.h1 + self.h2 + px(6)
+        if y >= top:
+            w = int((y - top) // self.rowh) + 1
+            if 1 <= w <= self.s["wochen"]:
+                return ("cell", k, w)
+        return None
+
+    # --- Zeichnen
+    def _on_configure(self, e):
+        if e.width != self._width:
+            self._width = e.width
+            self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        self.cells, self.hdrs, self.weeks = {}, {}, {}
+        now = dt.datetime.now()
+        s, g = self.s, self.gap
+        cwid = self._cell_w()
+        self.create_text(px(6), self.h1 + self.h2 - px(4), text="WOCHE", anchor="sw", fill=C["faint"], font=FONT_CAP)
+        self.create_text(self.col0 + px(4), self.h1 + self.h2 - px(4), text="THEMEN AB", anchor="sw",
+                         fill=C["faint"], font=FONT_CAP)
+        xl = self._x(len(self.typen)) + px(14)
+        self.create_text(xl, self.h1 + self.h2 - px(4), text="WOCHE %", anchor="sw", fill=C["faint"], font=FONT_CAP)
+        # Fach-Bänder über den Übungen desselben Fachs
+        i = 0
+        while i < len(self.typen):
+            fid = self.typen[i]["fach_id"]
+            j = i
+            while j < len(self.typen) and self.typen[j]["fach_id"] == fid:
+                j += 1
+            fach = model.find_fach(s, fid)
+            farbe = FACH_FARBEN[(self.fach_ids.index(fid) if fid in self.fach_ids else 0) % len(FACH_FARBEN)]
+            x0, x1 = self._x(i) + g, self._x(j) - g
+            self.create_rectangle(x0, 0, x1, self.h1 - g, fill=tint(farbe, 0.86), width=0)
+            self.create_rectangle(x0, 0, x1, px(3), fill=farbe, width=0)
+            self.create_text((x0 + x1) / 2, (self.h1 + px(2)) / 2,
+                             text=self._fit_text(fach["name"] if fach else "?", FONT_B, x1 - x0 - px(10)),
+                             fill=farbe, font=FONT_B)
+            i = j
+        for k, typ in enumerate(self.typen):
+            x0 = self._x(k) + g
+            r = self.create_rectangle(x0, self.h1 + g, x0 + cwid - 2 * g, self.h1 + self.h2 - g, width=0,
+                                      fill=C["card"])
+            t = self.create_text(x0 + cwid / 2 - g, self.h1 + self.h2 / 2, font=FONT_S, fill=C["muted"])
+            self.hdrs[typ["id"]] = (r, t)
+            self.update_hdr(typ, now)
+        # Wochenzeilen
+        for w in range(1, s["wochen"] + 1):
+            y = self._y(w)
+            is_now = w == self.cw
+            if is_now:
+                rounded_rect(self, 0, y + g, self._width - 1, y + self.rowh - g, px(8), fill=C["week_bg"], outline="")
+            self.create_text(self.col0 / 2, y + self.rowh / 2, text=str(w), font=FONT_B,
+                             fill=C["accent"] if is_now else C["text"])
+            self.create_text(self.col0 + self.col1 / 2, y + self.rowh / 2, text=f"{model.week_start(s, w):%d.%m.}",
+                             font=FONT_S, fill=C["muted"])
+            for k, typ in enumerate(self.typen):
+                x0 = self._x(k) + g
+                rect = rounded_rect(self, x0, y + g, x0 + cwid - 2 * g, y + self.rowh - g, px(6), width=1)
+                txt = self.create_text(x0 + cwid / 2 - g, y + self.rowh / 2, font=FONT_S)
+                self.cells[(typ["id"], w)] = (rect, txt)
+                self.update_cell(typ, w, now)
+            bx = xl
+            track = self.create_line(bx + px(3), y + self.rowh / 2, bx + px(48), y + self.rowh / 2,
+                                     width=px(6), capstyle="round", fill=C["border"])
+            bar = self.create_line(bx + px(3), y + self.rowh / 2, bx + px(3), y + self.rowh / 2,
+                                   width=px(6), capstyle="round", fill=C["accent"], state="hidden")
+            pct = self.create_text(bx + px(58), y + self.rowh / 2, anchor="w", font=FONT_S, fill=C["muted"])
+            self.weeks[w] = (track, bar, pct, bx, y)
+            self.update_week(w, now)
+
+    @staticmethod
+    def _fit_text(text, font, max_w):
+        """Text mit «…» kürzen, damit er in max_w Pixel passt (statt umzubrechen)."""
+        f = tkfont.Font(font=font)
+        if f.measure(text) <= max_w:
+            return text
+        while len(text) > 1 and f.measure(text + "…") > max_w:
+            text = text[:-1]
+        return text.rstrip() + "…"
+
+    def update_cell(self, typ, w, now):
+        ids = self.cells.get((typ["id"], w))
+        if not ids:
+            return
+        rect, txt = ids
+        state = model.cell_state(self.s, typ, w, now)
+        bg, fg, text = CELL_STYLE[state]
+        if text is None:
+            st = model.get_status(self.s, typ["id"], w)
+            text = "!  In Arbeit" if st == "in_arbeit" else "!  Offen"
+        self.itemconfigure(rect, fill=C[bg], outline=C["border"] if state == "offen" else C[bg])
+        self.itemconfigure(txt, text=text, fill=C[fg], font=FONT_B if state == "ueberfaellig" else FONT_S)
+
+    def update_hdr(self, typ, now):
+        ids = self.hdrs.get(typ["id"])
+        if not ids:
+            return
+        r, t = ids
+        soon = any(model.cell_state(self.s, typ, w, now) == "bald" for w in range(1, self.s["wochen"] + 1))
+        self.itemconfigure(r, fill=C["soon_bg"] if soon else C["card"])
+        self.itemconfigure(t, text=("⏰ " if soon else "") + typ["name"], fill=C["soon"] if soon else C["muted"])
+
+    def update_week(self, w, now):
+        if w not in self.weeks:
+            return
+        track, bar, pct, bx, y = self.weeks[w]
+        q = model.task_stats(self.s, now, weeks=[w])["quote"]
+        x1 = bx + px(3) + (px(45)) * q
+        self.coords(bar, bx + px(3), y + self.rowh / 2, max(bx + px(3.5), x1), y + self.rowh / 2)
+        self.itemconfigure(bar, state="normal" if q > 0 else "hidden", fill=C["ok"] if q >= 1 else C["accent"])
+        self.itemconfigure(pct, text=f"{q:.0%}")
+
+    # --- Maus
+    def _click(self, e):
+        hit = self._hit(e.x, e.y)
+        self._set_hover(None)
+        if hit and hit[0] == "cell":
+            k, w = hit[1], hit[2]
+            x0 = self._x(k) + self.gap
+            self.on_click(self.typen[k], w, self.winfo_rootx() + int(x0),
+                          self.winfo_rooty() + int(self._y(w) + self.rowh - self.gap))
+
+    def _motion(self, e):
+        hit = self._hit(e.x, e.y)
+        self.configure(cursor="hand2" if hit and hit[0] == "cell" else "")
+        if hit != self._hover:
+            self._set_hover(hit)
+
+    def _set_hover(self, hit):
+        self._hover = hit
+        if self._tip_job:
+            self.after_cancel(self._tip_job)
+            self._tip_job = None
+        if self._tip:
+            self._tip.destroy()
+            self._tip = None
+        if hit:
+            self._tip_job = self.after(450, self._show_tip)
+
+    def _show_tip(self):
+        self._tip_job = None
+        hit = self._hover
+        if not hit or not self.winfo_exists():
+            return
+        typ = self.typen[hit[1]]
+        if hit[0] == "hdr":
+            fach = model.find_fach(self.s, typ["fach_id"])
+            text = (f"{fach['name'] if fach else ''} · {typ['name']}\n"
+                    f"Abgabe: Woche n+{typ['offset']}, {typ['tag']} {typ['zeit']}")
+        else:
+            fach = model.find_fach(self.s, typ["fach_id"])
+            text = (f"{fach['name'] if fach else ''} · {typ['name']} · Woche {hit[2]}\n"
+                    f"Frist: {model.fmt_dt(model.deadline(self.s, typ, hit[2]))}")
+        x, y = self.winfo_pointerxy()
+        self._tip = tk.Toplevel(self)
+        self._tip.wm_overrideredirect(True)
+        self._tip.wm_geometry(f"+{x + px(12)}+{y + px(16)}")
+        tk.Label(self._tip, text=text, bg="#1B2438", fg="white", font=FONT_S, padx=px(9), pady=px(5),
+                 justify="left").pack()
+
+
 class Tooltip:
     def __init__(self, widget, text_fn):
         self.widget, self.text_fn, self.tip, self._job = widget, text_fn, None, None
@@ -600,17 +809,39 @@ class App(tk.Tk):
         if old is frame:
             return
         if frame.winfo_manager() != "place":
-            frame.place(in_=container, x=self.OFF, y=0, relwidth=1, relheight=1)
+            self._park(frame, container)
             self.update()  # Layout + Zeichnen der Karten/Balken passiert geparkt, also unsichtbar
         for sf, pos in (scroll or {}).values():
             if sf is not None and pos:
                 sf.canvas.yview_moveto(pos)
         with self._frozen(container):
             if old is not None and old.winfo_exists():
-                old.place_configure(x=self.OFF)
-            frame.place_configure(x=0)
-            self.update_idletasks()
+                self._park(old, container)
+            frame.place_configure(x=0, relwidth=1, relheight=1, width=0, height=0)
+            self.update()  # Grösse anpassen + Karten neu zeichnen, solange die Anzeige eingefroren ist
         setattr(self, attr, frame)
+
+    def _park(self, frame, container):
+        """Frame unsichtbar parken – mit fester Grösse, damit er beim Vergrössern des Fensters nicht
+        jedes Mal mit ausgelegt werden muss (das machte Maximieren langsam)."""
+        w = max(container.winfo_width(), 1)
+        h = max(container.winfo_height(), 1)
+        frame.place(in_=container, x=self.OFF, y=0, relwidth=0, relheight=0, width=w, height=h)
+
+    MAX_W = 1480  # maximale Inhaltsbreite (vor Skalierung); breiter wird zentriert
+
+    def _center(self, page, root, pad=32):
+        """Inhalt im Vollbild nicht endlos in die Breite ziehen, sondern zentrieren."""
+        last = {"side": px(pad)}
+
+        def fit(e):
+            if e.widget is not page:
+                return
+            side = max(px(pad), (e.width - px(self.MAX_W)) // 2)
+            if side != last["side"] and root.winfo_exists():
+                last["side"] = side
+                root.pack_configure(padx=side)
+        page.bind("<Configure>", fit, add="+")
 
     def _frozen(self, widget):
         """Kontext: Anzeige eines Bereichs einfrieren und danach in einem Zug neu zeichnen (Windows)."""
@@ -668,7 +899,7 @@ class App(tk.Tk):
                 self.refs = {"scroll": {}}
                 self._build_page(key, frame)
                 new = {"frame": frame, "refs": self.refs, "stale": False}
-                frame.place(in_=self.content, x=self.OFF, y=0, relwidth=1, relheight=1)  # geparkt
+                self._park(frame, self.content)
                 self.update_idletasks()
                 if entry:
                     entry["frame"].destroy()
@@ -795,6 +1026,7 @@ class App(tk.Tk):
         now = dt.datetime.now()
         root = tk.Frame(parent, bg=C["bg"])
         root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(20)))
+        self._center(parent, root)
 
         head = tk.Frame(root, bg=C["bg"])
         head.pack(fill="x")
@@ -1054,6 +1286,7 @@ class App(tk.Tk):
     def _render_semester(self, parent, s):
         root = tk.Frame(parent, bg=C["bg"])
         root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(18)))
+        self._center(parent, root)
         head = tk.Frame(root, bg=C["bg"])
         head.pack(fill="x")
         left = tk.Frame(head, bg=C["bg"])
@@ -1133,8 +1366,12 @@ class App(tk.Tk):
                 lab.configure(fg=C["accent"] if sel else C["muted"], font=FONT_B if sel else FONT)
                 line.configure(bg=C["accent"] if sel else C["bg"])
             with self._frozen(body):
+                w, h = max(body.winfo_width(), 1), max(body.winfo_height(), 1)
                 for k, fr in enumerate(frames):
-                    fr.place_configure(x=0 if k == idx else self.OFF)
+                    if k == idx:
+                        fr.place_configure(x=0, relwidth=1, relheight=1, width=0, height=0)
+                    else:  # geparkt mit fester Grösse (siehe _park)
+                        fr.place_configure(x=self.OFF, relwidth=0, relheight=0, width=w, height=h)
                 body.update_idletasks()
 
         for k, name in enumerate(("Aufgaben", "Fächer & ECTS", "Übungen & Fristen")):
@@ -1192,67 +1429,11 @@ class App(tk.Tk):
 
         card = RoundCard(root, padx=px(16), pady=px(16))
         card.pack(fill="x")
-        g = card.inner
-        tk.Label(g, text="WOCHE", bg=C["card"], fg=C["faint"], font=FONT_CAP).grid(
-            row=0, column=0, rowspan=2, sticky="sw", padx=px(4), pady=(0, px(6)))
-        tk.Label(g, text="THEMEN AB", bg=C["card"], fg=C["faint"], font=FONT_CAP).grid(
-            row=0, column=1, rowspan=2, sticky="sw", padx=px(4), pady=(0, px(6)))
         fach_ids = [f["id"] for f in s["faecher"]]
-        col = 2
-        i = 0
-        while i < len(typen):
-            fid = typen[i]["fach_id"]
-            j = i
-            while j < len(typen) and typen[j]["fach_id"] == fid:
-                j += 1
-            fach = model.find_fach(s, fid)
-            farbe = FACH_FARBEN[(fach_ids.index(fid) if fid in fach_ids else 0) % len(FACH_FARBEN)]
-            band = tk.Frame(g, bg=tint(farbe, 0.86))
-            band.grid(row=0, column=col, columnspan=j - i, sticky="we", padx=px(2))
-            tk.Frame(band, bg=farbe, height=px(3)).pack(fill="x")
-            tk.Label(band, text=fach["name"] if fach else "?", bg=tint(farbe, 0.86), fg=tint(farbe, -0.0),
-                     font=FONT_B, pady=px(4)).pack(fill="x")
-            for k in range(i, j):
-                typ = typen[k]
-                lab = tk.Label(g, bg=C["card"], font=FONT_S, pady=px(5))
-                lab.grid(row=1, column=col + k - i, sticky="we", padx=px(2), pady=(0, px(4)))
-                refs["hdr"][typ["id"]] = lab
-                self._update_hdr(s, typ, now)
-                Tooltip(lab, lambda typ=typ: f"Abgabe: Woche n+{typ['offset']}, {typ['tag']} {typ['zeit']}")
-            col += j - i
-            i = j
-        tk.Label(g, text="WOCHE %", bg=C["card"], fg=C["faint"], font=FONT_CAP).grid(
-            row=0, column=col, rowspan=2, sticky="sw", padx=(px(12), px(4)), pady=(0, px(6)))
-        for c_ in range(2, col):
-            g.columnconfigure(c_, weight=1, minsize=px(84))
-
-        for w in range(1, s["wochen"] + 1):
-            r = w + 1
-            is_now = w == cw
-            rbg = C["week_bg"] if is_now else C["card"]
-            tk.Label(g, text=str(w), bg=rbg, fg=C["accent"] if is_now else C["text"], font=FONT_B, width=4).grid(
-                row=r, column=0, sticky="nsew", pady=px(2))
-            tk.Label(g, text=f"{model.week_start(s, w):%d.%m.}", bg=rbg, fg=C["muted"], font=FONT_S, width=8).grid(
-                row=r, column=1, sticky="nsew", pady=px(2))
-            for k, typ in enumerate(typen):
-                lab = tk.Label(g, font=FONT_S, cursor="hand2", pady=px(6))
-                lab.grid(row=r, column=2 + k, sticky="nsew", padx=px(2), pady=px(2))
-                refs["cells"][(typ["id"], w)] = lab
-                self._style_cell(s, typ, w, now)
-                lab.bind("<Button-1>", lambda e, typ=typ, w=w, lab=lab: self._status_menu(s, typ, w, lab))
-                lab.bind("<Button-3>", lambda e, typ=typ, w=w, lab=lab: self._status_menu(s, typ, w, lab))
-                fach = model.find_fach(s, typ["fach_id"])
-                Tooltip(lab, lambda typ=typ, w=w, fach=fach:
-                        f"{fach['name'] if fach else ''} · {typ['name']} · Woche {w}\n"
-                        f"Frist: {model.fmt_dt(model.deadline(s, typ, w))}")
-            box = tk.Frame(g, bg=rbg)
-            box.grid(row=r, column=col, sticky="nsew", padx=(px(12), 0), pady=px(2))
-            bar = Bar(box, 0, width=px(46), height=px(6))
-            bar.pack(side="left", padx=(px(6), px(6)), pady=px(12))
-            pct = tk.Label(box, bg=rbg, fg=C["muted"], font=FONT_S, width=5, anchor="w")
-            pct.pack(side="left")
-            refs["week"][w] = (bar, pct)
-            self._update_week(s, w, now)
+        grid = TaskGrid(card.inner, s, cw, fach_ids,
+                        on_click=lambda typ, w, x, y: self._status_menu(s, typ, w, x, y))
+        grid.pack(fill="x")
+        refs["taskgrid"] = grid
 
         tk.Label(root, text="Fortschritt pro Fach", bg=C["bg"], fg=C["text"], font=FONT_H2).pack(
             anchor="w", pady=(px(22), px(10)))
@@ -1300,27 +1481,6 @@ class App(tk.Tk):
         self._update_grid_tiles(s, now)
 
     # Teil-Aktualisierungen (kein Neuaufbau der Seite)
-    def _style_cell(self, s, typ, w, now):
-        lab = self.refs["grid"]["cells"][(typ["id"], w)]
-        state = model.cell_state(s, typ, w, now)
-        bg, fg, text = CELL_STYLE[state]
-        if text is None:
-            st = model.get_status(s, typ["id"], w)
-            text = "!  In Arbeit" if st == "in_arbeit" else "!  Offen"
-        lab.configure(text=text, bg=C[bg], fg=C[fg], font=FONT_B if state == "ueberfaellig" else FONT_S)
-
-    def _update_hdr(self, s, typ, now):
-        lab = self.refs["grid"]["hdr"][typ["id"]]
-        soon = any(model.cell_state(s, typ, w, now) == "bald" for w in range(1, s["wochen"] + 1))
-        lab.configure(text=("⏰ " if soon else "") + typ["name"], bg=C["soon_bg"] if soon else C["card"],
-                      fg=C["soon"] if soon else C["muted"])
-
-    def _update_week(self, s, w, now):
-        bar, pct = self.refs["grid"]["week"][w]
-        st = model.task_stats(s, now, weeks=[w])
-        bar.set(st["quote"], C["ok"] if st["quote"] >= 1 else C["accent"])
-        pct.configure(text=f"{st['quote']:.0%}")
-
     def _update_fach(self, s, fid, now):
         ref = self.refs["grid"]["fach"].get(fid)
         if not ref:
@@ -1342,19 +1502,17 @@ class App(tk.Tk):
                    C["bad"] if st["ueberfaellig"] else C["ok"])
         t_next.set(model.fmt_dt(st["naechste"]) if st["naechste"] else "–", st["naechste_text"] or "nichts mehr offen")
 
-    def _status_menu(self, s, typ, w, lab):
-        """Dropdown mit allen Status direkt unter dem angeklickten Feld."""
+    def _status_menu(self, s, typ, w, x, y):
+        """Dropdown mit allen Status direkt unter dem angeklickten Feld (x, y = Bildschirmposition)."""
         m = tk.Menu(self, tearoff=0, font=FONT, bg=C["card"], fg=C["text"], activebackground=C["accent_light"],
                     activeforeground=C["text"], bd=0, relief="flat")
         m.add_command(label=f"Frist: {model.fmt_dt(model.deadline(s, typ, w))}", state="disabled")
         m.add_separator()
-        for tip in getattr(lab, "_tips", []):
-            tip.hide()
         cur = model.get_status(s, typ["id"], w)
         for key in model.STATUS:
             label = model.STATUS_LABEL[key] + ("   ✔" if key == cur else "")
             m.add_command(label=label, command=lambda k=key: self._set_cell(s, typ, w, k))
-        m.tk_popup(lab.winfo_rootx(), lab.winfo_rooty() + lab.winfo_height())
+        m.tk_popup(x, y)
 
     def _set_cell(self, s, typ, w, status):
         model.set_status(s, typ["id"], w, status)
@@ -1362,9 +1520,10 @@ class App(tk.Tk):
         self._mark_stale(only=[("overview", None), ("archiv", None)])  # Übersicht zählt die Aufgaben mit
         self._schedule_prebuild()
         now = dt.datetime.now()
-        self._style_cell(s, typ, w, now)
-        self._update_hdr(s, typ, now)
-        self._update_week(s, w, now)
+        grid = self.refs["grid"]["taskgrid"]
+        grid.update_cell(typ, w, now)
+        grid.update_hdr(typ, now)
+        grid.update_week(w, now)
         self._update_fach(s, typ["fach_id"], now)
         self._update_grid_tiles(s, now)
 
@@ -1576,6 +1735,7 @@ class App(tk.Tk):
     def _render_archiv(self, parent):
         root = tk.Frame(parent, bg=C["bg"])
         root.pack(fill="both", expand=True, padx=px(32), pady=(px(26), px(18)))
+        self._center(parent, root)
         tk.Label(root, text="Abgeschlossene Semester", bg=C["bg"], fg=C["muted"], font=FONT).pack(anchor="w")
         tk.Label(root, text="Archiv", bg=C["bg"], fg=C["text"], font=FONT_H1).pack(anchor="w")
         sf = ScrollFrame(root)
