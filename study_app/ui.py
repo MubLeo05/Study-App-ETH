@@ -8,7 +8,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
-from . import model, telemetry
+from . import model, telemetry, vorlage
 
 APP_NAME = "Polytracker"
 APP_ID = "Polytracker.Desktop"  # eigene Taskleisten-Gruppe (sonst erscheint das Python-Symbol)
@@ -250,7 +250,7 @@ class TaskGrid(tk.Canvas):
 
     def __init__(self, parent, s, cw, fach_ids, on_click):
         self.s, self.cw, self.on_click = s, cw, on_click
-        self.typen = s["aufgaben_typen"]
+        self.typen = model.typen(s)
         self.fach_ids = fach_ids
         self.col0, self.col1, self.colL = px(48), px(72), px(118)
         self.h1, self.h2, self.rowh, self.gap = px(32), px(30), px(36), px(2)
@@ -618,6 +618,36 @@ class FormDialog(tk.Toplevel):
         self.destroy()
 
 
+class ChoiceDialog(tk.Toplevel):
+    """Text plus mehrere Knöpfe. buttons: [(Beschriftung, Rückgabewert, Art)]; result = gewählter Wert."""
+
+    def __init__(self, parent, title, text, buttons):
+        super().__init__(parent)
+        self.title(title)
+        self.configure(bg=C["card"], padx=px(24), pady=px(20))
+        self.resizable(False, False)
+        self.transient(parent)
+        self.result = None
+        tk.Label(self, text=title, bg=C["card"], fg=C["text"], font=FONT_H2, anchor="w").pack(fill="x")
+        tk.Label(self, text=text, bg=C["card"], fg=C["text"], font=FONT, justify="left", anchor="w",
+                 wraplength=px(560)).pack(fill="x", pady=(px(10), px(18)))
+        bar = tk.Frame(self, bg=C["card"])
+        bar.pack(fill="x")
+        for label, value, kind in reversed(buttons):
+            button(bar, label, lambda v=value: self._pick(v), kind).pack(side="right", padx=(px(8), 0))
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_width()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_height()) // 3
+        self.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self.grab_set()
+        self.wait_window()
+
+    def _pick(self, value):
+        self.result = value
+        self.destroy()
+
+
 WOCHENTAGE_LANG = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
 MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
           "November", "Dezember"]
@@ -651,6 +681,8 @@ class App(tk.Tk):
         self._pending = False
         self._last_input = dt.datetime.now()
         self._live_label = None
+        self._vorlage_state = ""  # Zusatztext zur Vorlage in der Seitenleiste
+        self._pub_job = None
 
         self.sidebar = tk.Frame(self, bg=C["side"], width=px(250))
         self.sidebar.pack(side="left", fill="y")
@@ -680,6 +712,13 @@ class App(tk.Tk):
                 self.hb.start()
         if self.admin_token:
             self.after(500, self._poll_live)
+
+        # Studiengang-Vorlage: abonnieren (alle) bzw. automatisch veröffentlichen (Ersteller)
+        if telemetry.TELEMETRY_URL:
+            if self.data.get("abo") and not self.admin_token:
+                self.after(1500, self._sync_vorlage)
+            if self.admin_token and self.data.get("vorlage_pub"):
+                self.after(3000, self._auto_publish)
 
     # ------------------------------------------------------------ Grundlagen
     def _set_icons(self):
@@ -738,6 +777,11 @@ class App(tk.Tk):
 
     def save(self, rerender=True):
         model.save(self.data)
+        if self.admin_token and self.data.get("vorlage_pub"):
+            # Ersteller: Änderungen an Fächern/Übungen ein paar Sekunden später automatisch teilen
+            if self._pub_job:
+                self.after_cancel(self._pub_job)
+            self._pub_job = self.after(4000, self._auto_publish)
         if rerender:
             self.render()
 
@@ -1029,9 +1073,21 @@ class App(tk.Tk):
 
         bottom = tk.Frame(parent, bg=C["side"])
         bottom.pack(side="bottom", fill="x", padx=px(24), pady=px(18))
-        items = [("⇪  Aus Excel importieren …", self.import_excel),
-                 ("↺  Neu beginnen (ohne Daten) …", self.reset_data),
-                 ("▤  Daten-Ordner öffnen", self.open_data_dir)]
+        items = []
+        if telemetry.TELEMETRY_URL:
+            if self.admin_token:
+                pub = self.data.get("vorlage_pub")
+                txt = (f"⇪  Vorlage geteilt · v{pub.get('version', '?')}{self._vorlage_state}" if pub
+                       else "⇪  Als Vorlage teilen …")
+                items.append((txt, self.manage_publish))
+            elif self.data.get("abo"):
+                abo = self.data["abo"]
+                items.append((f"⟳  Vorlage · v{abo.get('version', '?')}{self._vorlage_state}", self.manage_abo))
+            else:
+                items.append(("⇣  Studiengang-Vorlage …", self.subscribe_dialog))
+        items += [("⇪  Aus Excel importieren …", self.import_excel),
+                  ("↺  Neu beginnen (ohne Daten) …", self.reset_data),
+                  ("▤  Daten-Ordner öffnen", self.open_data_dir)]
         if telemetry.TELEMETRY_URL:
             on = self.tcfg.get("erlaubt") is True
             items.append((f"{'◉' if on else '○'}  Anonyme Zählung: {'an' if on else 'aus'}", self.toggle_telemetry))
@@ -1205,7 +1261,7 @@ class App(tk.Tk):
             self.refs["semcards"][s["id"]] = (lab, bar)
             self._update_semcard(s, now)
 
-        if not s["faecher"]:
+        if not model.faecher(s):
             tk.Label(i, text="Noch keine Fächer.", bg=C["card"], fg=C["muted"], font=FONT_S).pack(anchor="w")
             return
         tbl = tk.Frame(i, bg=C["card"])
@@ -1215,7 +1271,7 @@ class App(tk.Tk):
             tk.Label(tbl, text=txt, bg=C["card"], fg=C["faint"], font=FONT_CAP,
                      anchor="w" if col in (1, 4) else "e").grid(row=0, column=col, sticky="we",
                                                                  padx=(0, px(14)), pady=(0, px(4)))
-        for r, f in enumerate(s["faecher"], start=1):
+        for r, f in enumerate(model.faecher(s), start=1):
             res = model.fach_result(f, summ["blocks"])
             dot = tk.Canvas(tbl, width=px(8), height=px(8), bg=C["card"], highlightthickness=0)
             dot.create_oval(0, 0, px(8), px(8), fill=FACH_FARBEN[(r - 1) % len(FACH_FARBEN)], outline="")
@@ -1338,6 +1394,12 @@ class App(tk.Tk):
             Pill(trow, model.start_label(s), C["accent"] if active else C["muted"],
                  C["accent_light"] if active else C["skip_bg"], font=FONT_B).pack(side="left", padx=(px(12), 0),
                                                                                   pady=(px(6), 0))
+        if s.get("vorlage"):
+            pill = Pill(trow, "⟳ aus Vorlage", C["muted"], C["skip_bg"], font=FONT_S)
+            pill.pack(side="left", padx=(px(8), 0), pady=(px(6), 0))
+            Tooltip(pill, lambda: "Fächer, KP und Übungen werden automatisch aus der Vorlage aktualisiert.\n"
+                                  "Noten und Aufgaben-Status bleiben privat. Vorlage-Einträge (◆) kannst du\n"
+                                  "ausblenden, aber nicht löschen. Das Startdatum kannst du anpassen.")
         button(head, "Löschen", lambda: self.delete_semester(s), "danger").pack(side="right", anchor="s")
         button(head, "✎  Bearbeiten", lambda: self.edit_semester(s), "ghost").pack(side="right", anchor="s",
                                                                                    padx=px(4))
@@ -1350,7 +1412,7 @@ class App(tk.Tk):
         else:
             # grau, solange Noten fehlen – Klick zeigt, welche
             n = len(model.fehlende_noten(s))
-            if s["faecher"]:
+            if model.faecher(s):
                 txt = f"✓  Abschliessen  ·  noch {n} {'Note fehlt' if n == 1 else 'Noten fehlen'}"
             else:
                 txt = "✓  Abschliessen  ·  noch keine Fächer"
@@ -1420,7 +1482,7 @@ class App(tk.Tk):
     # --- Aufgaben-Raster
     def _tab_aufgaben(self, parent, s):
         now = dt.datetime.now()
-        typen = s["aufgaben_typen"]
+        typen = model.typen(s)
         sf = ScrollFrame(parent)
         sf.pack(fill="both", expand=True)
         self.refs["scroll"]["grid"] = sf
@@ -1459,7 +1521,7 @@ class App(tk.Tk):
 
         card = RoundCard(root, padx=px(16), pady=px(16))
         card.pack(fill="x")
-        fach_ids = [f["id"] for f in s["faecher"]]
+        fach_ids = [f["id"] for f in model.faecher(s)]
         grid = TaskGrid(card.inner, s, cw, fach_ids,
                         on_click=lambda typ, w, x, y: self._status_menu(s, typ, w, x, y))
         grid.pack(fill="x")
@@ -1597,15 +1659,18 @@ class App(tk.Tk):
             sel = holder["tv"].selection()
             return model.find_fach(s, sel[0]) if sel else None
 
+        actions = [("↑", lambda: self.move_fach(s, selected(), -1), "ghost"),
+                   ("↓", lambda: self.move_fach(s, selected(), 1), "ghost"),
+                   ("✎  Bearbeiten", lambda: self.edit_fach(s, selected()), "ghost")]
+        if self._has_hideable(s):
+            actions.append(("◌  Aus-/Einblenden", lambda: self.toggle_hidden(s, selected(), "ein Fach"), "ghost"))
+        actions += [("Löschen", lambda: self.delete_fach(s, selected()), "danger"),
+                    ("＋  Fach hinzufügen", lambda: self.edit_fach(s, None), "primary")]
         self._toolbar(parent, f"{model.fmt_kp(ps['erworben'])} von {model.fmt_kp(ps['moeglich'])} KP erworben",
-                      "Doppelklick auf ein Fach zum Bearbeiten",
-                      [("↑", lambda: self.move_fach(s, selected(), -1), "ghost"),
-                       ("↓", lambda: self.move_fach(s, selected(), 1), "ghost"),
-                       ("✎  Bearbeiten", lambda: self.edit_fach(s, selected()), "ghost"),
-                       ("Löschen", lambda: self.delete_fach(s, selected()), "danger"),
-                       ("＋  Fach hinzufügen", lambda: self.edit_fach(s, None), "primary")])
+                      "Doppelklick auf ein Fach zum Bearbeiten"
+                      + ("  ·  ◆ = aus der Vorlage" if s.get("vorlage") else ""), actions)
 
-        blocks = sorted({f.get("block") for f in s["faecher"] if f.get("block")})
+        blocks = sorted({f.get("block") for f in model.faecher(s) if f.get("block")})
         if blocks:
             info = tk.Frame(parent, bg=C["bg"])
             info.pack(side="bottom", fill="x", pady=(px(12), 0))
@@ -1636,6 +1701,7 @@ class App(tk.Tk):
                               (50, 90, 70, 80, 180, 170, 260), stretch_col="bem")
         card.pack(fill="both", expand=True)
         holder["tv"] = tv
+        tv.tag_configure("hidden", foreground=C["faint"])
         for n, f in enumerate(s["faecher"]):
             res = model.fach_result(f, summ["blocks"])
             if f.get("benotet", True):
@@ -1643,10 +1709,13 @@ class App(tk.Tk):
                 bonus = f"+{f['bonus']:.2f}".rstrip("0").rstrip(".") if f.get("bonus") else "–"
             else:
                 pruef, bonus = "unbenotet", "–"
+            status = res["status"]
             tags = [res["farbe"]] + (["alt"] if n % 2 else [])
-            tv.insert("", "end", iid=f["id"], text="  " + f["name"], tags=tags,
+            if f.get("ausgeblendet"):
+                tags, status = ["hidden"] + (["alt"] if n % 2 else []), "ausgeblendet"
+            tv.insert("", "end", iid=f["id"], text=self._tree_name(f), tags=tags,
                       values=(model.fmt_kp(f["kp"]), pruef, bonus, res["note"], f.get("block") or "einzeln",
-                              res["status"], f.get("bemerkung", "")))
+                              status, f.get("bemerkung", "")))
         tv.bind("<Double-1>", lambda e: self.edit_fach(s, selected()) if tv.identify_row(e.y) else None)
 
     # --- Übungen & Fristen
@@ -1657,25 +1726,33 @@ class App(tk.Tk):
             sel = holder["tv"].selection()
             return next((t for t in s["aufgaben_typen"] if t["id"] == sel[0]), None) if sel else None
 
+        actions = [("↑", lambda: self.move_typ(s, selected(), -1), "ghost"),
+                   ("↓", lambda: self.move_typ(s, selected(), 1), "ghost"),
+                   ("✎  Bearbeiten", lambda: self.edit_typ(s, selected()), "ghost")]
+        if self._has_hideable(s):
+            actions.append(("◌  Aus-/Einblenden", lambda: self.toggle_hidden(s, selected(), "eine Übung"), "ghost"))
+        actions += [("Löschen", lambda: self.delete_typ(s, selected()), "danger"),
+                    ("＋  Übung hinzufügen", lambda: self.edit_typ(s, None), "primary")]
         self._toolbar(parent, "Wöchentliche Übungen und Abgabefristen",
                       "«Woche n+1, Di 14:00» heisst: Abgabe am Dienstag der Folgewoche um 14:00. "
-                      "Die vorlesungsfreie Woche wird übersprungen.",
-                      [("↑", lambda: self.move_typ(s, selected(), -1), "ghost"),
-                       ("↓", lambda: self.move_typ(s, selected(), 1), "ghost"),
-                       ("✎  Bearbeiten", lambda: self.edit_typ(s, selected()), "ghost"),
-                       ("Löschen", lambda: self.delete_typ(s, selected()), "danger"),
-                       ("＋  Übung hinzufügen", lambda: self.edit_typ(s, None), "primary")])
+                      "Die vorlesungsfreie Woche wird übersprungen."
+                      + ("  ·  ◆ = aus der Vorlage" if s.get("vorlage") else ""), actions)
         card, tv = self._tree(parent, ("name", "regel", "bsp"), ("Übung", "Abgabe", "Beispiel Woche 1"),
                               (190, 240, 260), first=("Fach", 260), stretch_col="bsp")
         card.pack(fill="both", expand=True)
         holder["tv"] = tv
+        tv.tag_configure("hidden", foreground=C["faint"])
+        hidden_f = {f["id"] for f in s["faecher"] if f.get("ausgeblendet")}
         for n, t in enumerate(s["aufgaben_typen"]):
             fach = model.find_fach(s, t["fach_id"])
             regel = (f"Woche n+{t['offset']}, {t['tag']} {t['zeit']}" if t["offset"]
                      else f"gleiche Woche, {t['tag']} {t['zeit']}")
-            tv.insert("", "end", iid=t["id"], text="  " + (fach["name"] if fach else "?"),
-                      tags=["alt"] if n % 2 else [],
-                      values=(t["name"], regel, model.fmt_dt(model.deadline(s, t, 1))))
+            tags = ["alt"] if n % 2 else []
+            bsp = model.fmt_dt(model.deadline(s, t, 1))
+            if t.get("ausgeblendet") or t["fach_id"] in hidden_f:
+                tags, bsp = tags + ["hidden"], "ausgeblendet"
+            tv.insert("", "end", iid=t["id"], text=("  ◆ " if t.get("vorlage") else "  ") + (fach["name"] if fach else "?"),
+                      tags=tags, values=(t["name"], regel, bsp))
         tv.bind("<Double-1>", lambda e: self.edit_typ(s, selected()) if tv.identify_row(e.y) else None)
 
     # ------------------------------------------------------------ Aktionen
@@ -1684,6 +1761,42 @@ class App(tk.Tk):
             messagebox.showinfo("Nichts ausgewählt", f"Bitte zuerst {what} in der Liste auswählen.", parent=self)
             return False
         return True
+
+    @staticmethod
+    def _tree_name(item):
+        return ("  ◆ " if item.get("vorlage") else "  ") + item["name"]
+
+    @staticmethod
+    def _has_hideable(s):
+        return any(x.get("vorlage") or x.get("ausgeblendet") for x in s["faecher"] + s["aufgaben_typen"])
+
+    def toggle_hidden(self, s, item, what):
+        if not self._need(item, what):
+            return
+        if not item.get("vorlage") and not item.get("ausgeblendet"):
+            messagebox.showinfo("Eigener Eintrag", f"«{item['name']}» hast du selbst angelegt – den kannst du "
+                                "einfach bearbeiten oder löschen. Ausblenden gibt es nur für Einträge aus der "
+                                "Vorlage.", parent=self)
+            return
+        if item.get("ausgeblendet"):
+            item.pop("ausgeblendet")
+        else:
+            item["ausgeblendet"] = True
+        self.save()
+
+    def _vorlage_only_hide(self, s, item, what):
+        """Vorlage-Einträge kann man nicht löschen/ändern – stattdessen Ausblenden anbieten."""
+        if item.get("ausgeblendet"):
+            if messagebox.askyesno("Aus der Vorlage", f"«{item['name']}» kommt aus der Vorlage und ist "
+                                   "ausgeblendet. Wieder einblenden?", parent=self):
+                self.toggle_hidden(s, item, what)
+            return
+        if messagebox.askyesno(
+                "Aus der Vorlage",
+                f"«{item['name']}» kommt aus der Studiengang-Vorlage und wird automatisch aktuell gehalten – "
+                "darum kann man es nicht löschen oder ändern.\n\nStattdessen ausblenden? Es zählt dann "
+                "nirgends mehr mit (KP, Aufgaben) und lässt sich jederzeit wieder einblenden.", parent=self):
+            self.toggle_hidden(s, item, what)
 
     def edit_studiengang(self):
         d = FormDialog(self, "Studiengang", [
@@ -1718,6 +1831,22 @@ class App(tk.Tk):
             self.save()
 
     def edit_semester(self, s):
+        if s.get("vorlage"):
+            # Name, Wochen und Pause kommen aus der Vorlage – nur das Startdatum ist persönlich
+            fields = [("start", "Semesterstart (Montag Woche 1)", "date", "TT.MM.JJJJ")]
+            if s.get("start_eigen"):
+                fields.append(("zurueck", "Datum der Vorlage verwenden", "check", None))
+            d = FormDialog(self, f"{s['name']} (Vorlage)", fields, {"start": s["start"]})
+            if not d.result:
+                return
+            if d.result.get("zurueck") and s.get("vorlage_start"):
+                s["start"] = s["vorlage_start"]
+                s.pop("start_eigen", None)
+            elif d.result["start"] != s["start"]:
+                s["start"] = d.result["start"]
+                s["start_eigen"] = s["start"] != s.get("vorlage_start")
+            self.save()
+            return
         d = FormDialog(self, "Semester bearbeiten", self._semester_fields(), s)
         if d.result:
             if d.result["wochen"] < 1:
@@ -1801,7 +1930,7 @@ class App(tk.Tk):
             tbl = tk.Frame(c.inner, bg=C["card"])
             tbl.pack(fill="x")
             tbl.columnconfigure(0, weight=1)
-            for r, f in enumerate(s["faecher"]):
+            for r, f in enumerate(model.faecher(s)):
                 res = model.fach_result(f, summ["blocks"])
                 tk.Label(tbl, text=f["name"], bg=C["card"], fg=C["text"], font=FONT, anchor="w").grid(
                     row=r, column=0, sticky="we", pady=px(2))
@@ -1813,9 +1942,13 @@ class App(tk.Tk):
                 Pill(tbl, res["status"], C[fg], C[bg]).grid(row=r, column=3, sticky="w")
 
     def delete_semester(self, s):
+        extra = ("\n\nEs kommt aus der Vorlage und wird danach nicht mehr von dort geladen."
+                 if s.get("vorlage") else "")
         if messagebox.askyesno("Semester löschen",
-                               f"«{s['name']}» mit allen Fächern, Noten und Aufgaben wirklich löschen?",
+                               f"«{s['name']}» mit allen Fächern, Noten und Aufgaben wirklich löschen?{extra}",
                                icon="warning", parent=self):
+            if s.get("vorlage") and self.data.get("abo") is not None:
+                self.data["abo"].setdefault("entfernt", []).append(s["id"])
             self.data["semester"].remove(s)
             self.page = ("overview", None)
             self.save()
@@ -1824,6 +1957,23 @@ class App(tk.Tk):
         return sorted({f.get("block") for _, f in model.all_faecher(self.data) if f.get("block")})
 
     def edit_fach(self, s, f):
+        if f is not None and f.get("vorlage"):
+            # Name, KP und Block kommen aus der Vorlage; Noten & Bemerkung sind privat
+            fields = [("pruefungsnote", "Prüfungsnote", "float_opt", "leer = noch keine"),
+                      ("bonus", "Bonus", "float_opt", "z. B. 0.25"),
+                      ("bemerkung", "Bemerkung", "text", None)]
+            if not f.get("benotet", True):
+                fields = [("bestanden", "Bestanden", "check", None), fields[2]]
+            d = FormDialog(self, f"{f['name']} · {model.fmt_kp(f['kp'])} KP", fields, f)
+            if not d.result:
+                return
+            p = d.result.get("pruefungsnote")
+            if p is not None and not 1 <= p <= 6:
+                messagebox.showerror("Ungültige Note", "Die Note muss zwischen 1 und 6 liegen.", parent=self)
+                return
+            f.update(d.result)
+            self.save()
+            return
         fields = [
             ("name", "Fach", "text", None),
             ("kp", "KP (ECTS)", "float", None),
@@ -1851,6 +2001,9 @@ class App(tk.Tk):
     def delete_fach(self, s, f):
         if not self._need(f, "ein Fach"):
             return
+        if f.get("vorlage"):
+            self._vorlage_only_hide(s, f, "ein Fach")
+            return
         n = sum(1 for t in s["aufgaben_typen"] if t["fach_id"] == f["id"])
         extra = f"\nDazu gehören {n} Übungen im Aufgaben-Tracker, die auch gelöscht werden." if n else ""
         if messagebox.askyesno("Fach löschen", f"«{f['name']}» wirklich löschen?{extra}", icon="warning",
@@ -1862,7 +2015,7 @@ class App(tk.Tk):
             self.save()
 
     def move_fach(self, s, f, d):
-        if not self._need(f, "ein Fach"):
+        if not self._need(f, "ein Fach") or not self._own_order(s):
             return
         lst = s["faecher"]
         i = lst.index(f)
@@ -1871,11 +2024,21 @@ class App(tk.Tk):
             lst[i], lst[j] = lst[j], lst[i]
             self.save()
 
+    def _own_order(self, s):
+        if s.get("vorlage"):
+            messagebox.showinfo("Reihenfolge aus der Vorlage", "Die Reihenfolge in diesem Semester kommt aus der "
+                                "Vorlage und wird automatisch aktuell gehalten.", parent=self)
+            return False
+        return True
+
     def edit_typ(self, s, t):
-        if not s["faecher"]:
+        if t is not None and t.get("vorlage"):
+            self._vorlage_only_hide(s, t, "eine Übung")
+            return
+        if not model.faecher(s):
             messagebox.showinfo("Keine Fächer", "Lege zuerst im Tab «Fächer & ECTS» ein Fach an.", parent=self)
             return
-        names = [f["name"] for f in s["faecher"]]
+        names = [f["name"] for f in model.faecher(s)]
         fields = [
             ("fach", "Fach", "choice", names),
             ("name", "Übung", "text", None),
@@ -1892,7 +2055,7 @@ class App(tk.Tk):
         if not d.result:
             return
         r = d.result
-        fach = next(f for f in s["faecher"] if f["name"] == r.pop("fach"))
+        fach = next(f for f in model.faecher(s) if f["name"] == r.pop("fach"))
         if t is None:
             t = model.new_aufgaben_typ(fach["id"], r["name"])
             # neben den anderen Übungen desselben Fachs einfügen
@@ -1907,6 +2070,9 @@ class App(tk.Tk):
     def delete_typ(self, s, t):
         if not self._need(t, "eine Übung"):
             return
+        if t.get("vorlage"):
+            self._vorlage_only_hide(s, t, "eine Übung")
+            return
         if messagebox.askyesno("Übung löschen", f"«{t['name']}» samt allen Status-Einträgen löschen?",
                                icon="warning", parent=self):
             s["aufgaben_typen"].remove(t)
@@ -1914,7 +2080,7 @@ class App(tk.Tk):
             self.save()
 
     def move_typ(self, s, t, d):
-        if not self._need(t, "eine Übung"):
+        if not self._need(t, "eine Übung") or not self._own_order(s):
             return
         lst = s["aufgaben_typen"]
         i = lst.index(t)
@@ -1949,6 +2115,206 @@ class App(tk.Tk):
         self.data["willkommen_erledigt"] = True
         self.page = ("overview", None)
         self.save()
+
+    # ------------------------------------------------------------ Studiengang-Vorlage
+    def _run_bg(self, fn, done):
+        """fn() im Hintergrund ausführen, danach done(ergebnis, fehler) im Hauptthread."""
+        import threading
+
+        box = {}
+
+        def work():
+            try:
+                box["ok"] = fn()
+            except Exception as e:  # noqa: BLE001  (offline, Server weg, kaputte Daten …)
+                box["err"] = e
+
+        def check():
+            if box:
+                done(box.get("ok"), box.get("err"))
+            else:
+                self.after(150, check)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(150, check)
+
+    def _set_vorlage_state(self, txt):
+        self._vorlage_state = txt
+        self._rebuild_sidebar()
+        self._select_nav(self.page)
+
+    def _sync_vorlage(self, manual=False):
+        """Holt die abonnierte Vorlage und führt Änderungen ein (beim Start und danach stündlich)."""
+        if getattr(self, "_sync_job", None):
+            self.after_cancel(self._sync_job)
+        self._sync_job = self.after(vorlage.INTERVAL * 1000, self._sync_vorlage)
+        abo = self.data.get("abo")
+        if not abo:
+            return
+
+        def done(tpl, err):
+            if self.data.get("abo") is not abo:  # inzwischen gekündigt
+                return
+            if err is not None:
+                self._set_vorlage_state("  · offline")
+                if manual:
+                    messagebox.showwarning("Vorlage", "Die Vorlage konnte gerade nicht geladen werden "
+                                           f"(kein Internet?).\n\n{err}", parent=self)
+                return
+            old = abo.get("version")
+            changed = vorlage.apply(self.data, tpl)
+            self._vorlage_state = ""
+            if changed:
+                self.save()
+            else:
+                model.save(self.data)
+                self._rebuild_sidebar()
+                self._select_nav(self.page)
+            if manual:
+                messagebox.showinfo("Vorlage", f"Auf Version {tpl['version']} aktualisiert." if changed or
+                                    tpl["version"] != old else "Du hast schon den neuesten Stand.", parent=self)
+
+        self._run_bg(lambda: vorlage.fetch(abo.get("id") or vorlage.VORLAGE_ID), done)
+
+    def subscribe_dialog(self):
+        self.configure(cursor="watch")
+
+        def done(tpl, err):
+            self.configure(cursor="")
+            if err is not None:
+                if getattr(err, "code", None) == 404:
+                    msg = "Es wurde noch keine Vorlage veröffentlicht."
+                else:
+                    msg = f"Die Vorlage konnte nicht geladen werden (kein Internet?).\n\n{err}"
+                messagebox.showwarning("Studiengang-Vorlage", msg, parent=self)
+                return
+            self._offer_subscribe(tpl)
+
+        self._run_bg(vorlage.fetch, done)
+
+    def _offer_subscribe(self, tpl):
+        text = (f"«{tpl['name']}»  ·  Version {tpl['version']}\n\n"
+                + "\n".join("•  " + line for line in vorlage.summary(tpl))
+                + "\n\nFächer, KP und Übungen werden automatisch aktualisiert, wenn die Vorlage geändert wird. "
+                  "Deine Noten und dein Aufgaben-Status bleiben privat auf deinem Laptop. Das Startdatum kannst "
+                  "du pro Semester anpassen, falls du in einem anderen Jahr angefangen hast. Was du nicht "
+                  "brauchst, kannst du ausblenden.")
+        if self.data["semester"]:
+            text += ("\n\nDu hast schon eigene Semester. Sollen sie ersetzt werden (Sicherung als "
+                     "daten.vor-vorlage.json) oder bleiben?")
+            buttons = [("Abbrechen", None, "ghost"), ("Behalten, Vorlage dazu", "add", "ghost"),
+                       ("Ersetzen", "replace", "primary")]
+        else:
+            buttons = [("Abbrechen", None, "ghost"), ("Abonnieren", "add", "primary")]
+        d = ChoiceDialog(self, "Studiengang-Vorlage", text, buttons)
+        if not d.result:
+            return
+        if d.result == "replace" and model.DATA_FILE.exists():
+            import shutil
+            shutil.copy2(model.DATA_FILE, model.DATA_DIR / "daten.vor-vorlage.json")
+        vorlage.subscribe(self.data, tpl, replace=d.result == "replace")
+        self.data["willkommen_erledigt"] = True
+        self.page = ("overview", None)
+        self._vorlage_state = ""
+        self.save()
+        self._sync_job = self.after(vorlage.INTERVAL * 1000, self._sync_vorlage)
+
+    def manage_abo(self):
+        abo = self.data.get("abo") or {}
+        upd = dt.datetime.fromtimestamp(abo["updated"]).strftime("%d.%m.%Y, %H:%M") if abo.get("updated") else "–"
+        entfernt = abo.get("entfernt") or []
+        text = (f"Du folgst der Vorlage «{abo.get('name', vorlage.VORLAGE_NAME)}».\n"
+                f"Stand: Version {abo.get('version', '?')} vom {upd}.\n\n"
+                "Polytracker schaut beim Start und danach stündlich nach Änderungen. Noten und Aufgaben-Status "
+                "werden nie übertragen.")
+        if entfernt:
+            text += f"\n\n{len(entfernt)} Semester aus der Vorlage hast du gelöscht – sie werden nicht mehr geladen."
+        buttons = [("Abo beenden", "stop", "danger"), ("Schliessen", None, "ghost")]
+        if entfernt:
+            buttons.append(("Gelöschte zurückholen", "restore", "ghost"))
+        buttons.append(("Jetzt aktualisieren", "sync", "primary"))
+        d = ChoiceDialog(self, "Studiengang-Vorlage", text, buttons)
+        if d.result == "sync":
+            self._sync_vorlage(manual=True)
+        elif d.result == "restore":
+            abo["entfernt"] = []
+            self._sync_vorlage(manual=True)
+        elif d.result == "stop" and messagebox.askyesno(
+                "Abo beenden", "Alle Fächer, Übungen, Noten und Status bleiben bei dir – sie werden nur nicht "
+                               "mehr automatisch aktualisiert und gelten danach als deine eigenen Einträge.\n\n"
+                               "Abo beenden?", parent=self):
+            vorlage.unsubscribe(self.data)
+            self._vorlage_state = ""
+            self.save()
+
+    def manage_publish(self):
+        """Nur für den Ersteller: Semester auswählen, die als Vorlage geteilt werden."""
+        sems = self.data["semester"]
+        if not sems:
+            messagebox.showinfo("Als Vorlage teilen", "Lege zuerst Semester mit Fächern und Übungen an.", parent=self)
+            return
+        pub = self.data.get("vorlage_pub") or {}
+        if not pub and not messagebox.askyesno(
+                "Als Vorlage teilen",
+                "Du kannst ausgewählte Semester als Vorlage teilen. Andere Polytracker-Nutzer können sie "
+                "abonnieren und bekommen deine Änderungen an Fächern, KP und Übungen automatisch.\n\n"
+                "Öffentlich abrufbar sind dann: Semester-Namen und Startdaten, Fächer mit KP und Prüfungsblock, "
+                "Übungen mit Abgabe-Regel.\nNie geteilt: Noten, Bonus, Bemerkungen und dein Aufgaben-Status.\n\n"
+                "Weiter?", parent=self):
+            return
+        chosen = set(pub.get("semester") or [s["id"] for s in sems[:4]])
+        fields = [("name", "Name der Vorlage", "text", None)]
+        fields += [(f"sem:{s['id']}", f"Teilen: {s['name']}", "check", None) for s in sems]
+        vals = {"name": pub.get("name") or vorlage.VORLAGE_NAME}
+        vals.update({f"sem:{s['id']}": s["id"] in chosen for s in sems})
+        d = FormDialog(self, "Vorlage teilen", fields, vals)
+        if not d.result:
+            return
+        ids = [s["id"] for s in sems if d.result[f"sem:{s['id']}"]]
+        if not ids:
+            if pub and messagebox.askyesno("Teilen beenden?", "Kein Semester ausgewählt. Automatisches Teilen "
+                                           "beenden? Wer abonniert hat, behält den letzten Stand.", parent=self):
+                self.data.pop("vorlage_pub", None)
+                model.save(self.data)
+                self._set_vorlage_state("")
+            return
+        self.data["vorlage_pub"] = {**pub, "name": d.result["name"], "semester": ids}
+        model.save(self.data)
+        self._auto_publish(manual=True)
+
+    def _auto_publish(self, manual=False):
+        """Ersteller: Vorlage hochladen, wenn sich Fächer/Übungen geändert haben (Noten/Status zählen nicht)."""
+        self._pub_job = None
+        pub = self.data.get("vorlage_pub")
+        if not pub or not self.admin_token:
+            return
+        tpl = vorlage.build(self.data, pub["semester"], pub.get("name") or vorlage.VORLAGE_NAME)
+        fp = vorlage.fingerprint(tpl)
+        if fp == pub.get("fingerprint") and not manual:
+            return
+        self._set_vorlage_state("  · lädt hoch …")
+        token = self.admin_token
+
+        def done(res, err):
+            if err is not None:
+                self._set_vorlage_state("  · offline")
+                self._pub_job = self.after(5 * 60 * 1000, self._auto_publish)  # später nochmals
+                if manual:
+                    messagebox.showwarning("Vorlage teilen", f"Hochladen hat nicht geklappt (kein Internet?). "
+                                           f"Polytracker versucht es später automatisch nochmals.\n\n{err}",
+                                           parent=self)
+                return
+            pub["fingerprint"] = fp
+            pub["version"] = res.get("version")
+            model.save(self.data)
+            self._set_vorlage_state("")
+            if manual:
+                messagebox.showinfo("Vorlage teilen", f"Version {pub['version']} ist online.\n\nAb jetzt wird jede "
+                                    "Änderung an Fächern und Übungen dieser Semester automatisch geteilt. Wer "
+                                    "abonniert hat, bekommt sie beim nächsten Start bzw. innerhalb einer Stunde.",
+                                    parent=self)
+
+        self._run_bg(lambda: vorlage.publish(token, tpl), done)
 
     # ------------------------------------------------------------ Nutzungszählung
     def _ask_telemetry(self):
@@ -2045,6 +2411,11 @@ class App(tk.Tk):
             self.import_excel(default)
         else:
             self.save()
+            if telemetry.TELEMETRY_URL and not self.admin_token and messagebox.askyesno(
+                    "Willkommen", "Studierst du BSc Maschinenbau an der ETH?\n\nDann kannst du die fertige Vorlage "
+                                  "mit Fächern, KP und wöchentlichen Übungen abonnieren.\n\n«Nein» startet mit einer "
+                                  "leeren App.", parent=self):
+                self.subscribe_dialog()
 
 
 def _set_relaunch(win):

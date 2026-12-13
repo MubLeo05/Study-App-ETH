@@ -27,6 +27,15 @@ Die App ist keine eigene .exe, sondern ein Python-Skript. Deshalb blockiert die 
 
 Das Logo wird mit `python tools\make_icon.py` erzeugt und liegt in [assets/](assets/).
 
+## Studiengang-Vorlage (BSc Maschinenbau)
+
+Unten in der Seitenleiste kann man über «Studiengang-Vorlage …» die Vorlage für BSc Maschinenbau abonnieren. Sie enthält Semester, Fächer mit KP und die wöchentlichen Übungen mit Abgabe-Regeln. Ändert der Ersteller etwas, zum Beispiel eine neue Hausübung oder ein Kolloquium, erscheint das beim nächsten Start bzw. innerhalb einer Stunde bei allen Abonnenten.
+
+- **Privat bleiben**: Noten, Bonus, Bemerkungen und der Aufgaben-Status. Sie werden nie übertragen.
+- **Startdatum**: Lässt sich pro Semester anpassen (für spätere Jahrgänge).
+- **Vorlage-Einträge (◆)**: Man kann sie nicht löschen, nur ausblenden. Eigene Fächer und Übungen kann man dazu anlegen.
+- **Veröffentlichen**: Nur wer `admin.json` hat, kann veröffentlichen (Seitenleiste: «Als Vorlage teilen …»). Danach wird jede Änderung an Fächern und Übungen automatisch hochgeladen.
+
 ## Anonyme Nutzungszählung
 
 Beim ersten Start fragt die App, ob sie anonym mitzählen darf. Bei Ja sendet sie alle 5 Minuten eine zufällige ID und die App-Version an einen kleinen Cloudflare Worker ([server/](server/)), beim Schliessen eine Abmeldung. Es werden keine Namen, Noten oder Aufgaben übertragen. Ausschalten kann man das jederzeit unten in der Seitenleiste.

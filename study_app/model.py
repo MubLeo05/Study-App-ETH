@@ -129,6 +129,19 @@ def find_fach(sem: dict, fach_id: str) -> dict | None:
     return next((f for f in sem["faecher"] if f["id"] == fach_id), None)
 
 
+# Einträge aus einer abonnierten Vorlage kann man nicht löschen, nur ausblenden.
+# Ausgeblendete Fächer/Übungen zählen nirgends mit (KP, Noten, Aufgaben).
+def faecher(sem: dict) -> list[dict]:
+    """Sichtbare Fächer des Semesters."""
+    return [f for f in sem["faecher"] if not f.get("ausgeblendet")]
+
+
+def typen(sem: dict) -> list[dict]:
+    """Sichtbare Übungen (auch die Übungen ausgeblendeter Fächer fallen weg)."""
+    hidden = {f["id"] for f in sem["faecher"] if f.get("ausgeblendet")}
+    return [t for t in sem.get("aufgaben_typen", []) if not t.get("ausgeblendet") and t["fach_id"] not in hidden]
+
+
 # ---------------------------------------------------------------- Wochen & Fristen
 def current_week(sem: dict, today: dt.date | None = None) -> int:
     """0 = vor Start, -1 = Pausenwoche, wochen+1 = vorbei, sonst 1..wochen."""
@@ -177,7 +190,12 @@ def deadline(sem: dict, typ: dict, w: int) -> dt.datetime:
 
 
 def get_status(sem: dict, typ_id: str, w: int) -> str:
-    return sem.get("status", {}).get(typ_id, {}).get(str(w), "offen")
+    st = sem.get("status", {}).get(typ_id, {}).get(str(w))
+    if st:
+        return st
+    # Übungen aus einer Vorlage: Wochen ohne Abgabe ("frei") gelten als entfallen, bis man selbst etwas setzt
+    typ = next((t for t in sem.get("aufgaben_typen", []) if t["id"] == typ_id), None)
+    return "entfaellt" if typ and w in typ.get("frei", ()) else "offen"
 
 
 def set_status(sem: dict, typ_id: str, w: int, status: str) -> None:
@@ -204,7 +222,7 @@ def task_stats(sem: dict, now: dt.datetime | None = None, fach_id: str | None = 
     s = {"total": 0, "erledigt": 0, "in_arbeit": 0, "offen": 0, "ueberfaellig": 0, "bald": 0,
          "naechste": None, "naechste_text": ""}
     weeks = weeks or list(range(1, sem["wochen"] + 1))
-    for typ in sem.get("aufgaben_typen", []):
+    for typ in typen(sem):
         if fach_id and typ["fach_id"] != fach_id:
             continue
         for w in weeks:
@@ -244,9 +262,9 @@ def archived_semester(data: dict) -> list[dict]:
 
 def noten_vollstaendig(sem: dict) -> bool:
     """True, wenn jedes Fach ein Ergebnis hat (Note bzw. «bestanden» bei unbenoteten Fächern)."""
-    if not sem["faecher"]:
+    if not faecher(sem):
         return False
-    for f in sem["faecher"]:
+    for f in faecher(sem):
         if f.get("benotet", True):
             if f.get("pruefungsnote") is None:
                 return False
@@ -257,7 +275,7 @@ def noten_vollstaendig(sem: dict) -> bool:
 
 def fehlende_noten(sem: dict) -> list[str]:
     out = []
-    for f in sem["faecher"]:
+    for f in faecher(sem):
         if f.get("benotet", True) and f.get("pruefungsnote") is None:
             out.append(f["name"])
         elif not f.get("benotet", True) and not f.get("bestanden"):
@@ -267,7 +285,7 @@ def fehlende_noten(sem: dict) -> list[str]:
 
 def sem_schnitt(sem: dict) -> float | None:
     w = kp = 0.0
-    for f in sem["faecher"]:
+    for f in faecher(sem):
         n = endnote(f)
         if n is not None:
             w += n * float(f["kp"])
@@ -291,7 +309,7 @@ def open_tasks(data: dict, now: dt.datetime | None = None, days_ahead: int = 7) 
     limit = now + dt.timedelta(days=days_ahead)
     out = []
     for sem in active_semester(data):
-        for typ in sem.get("aufgaben_typen", []):
+        for typ in typen(sem):
             fach = find_fach(sem, typ["fach_id"])
             for w in range(1, sem["wochen"] + 1):
                 st = get_status(sem, typ["id"], w)
@@ -317,7 +335,7 @@ def endnote(fach: dict) -> float | None:
 
 def all_faecher(data: dict):
     for sem in data["semester"]:
-        for f in sem["faecher"]:
+        for f in faecher(sem):
             yield sem, f
 
 
@@ -379,7 +397,7 @@ def kp_summary(data: dict) -> dict:
     per_sem = {}
     for sem in data["semester"]:
         e = p = 0.0
-        for f in sem["faecher"]:
+        for f in faecher(sem):
             r = fach_result(f, blocks)
             e += r["kp"]
             p += float(f["kp"])

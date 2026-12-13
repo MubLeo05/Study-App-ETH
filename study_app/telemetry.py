@@ -17,7 +17,7 @@ import uuid
 
 from . import model
 
-VERSION = "1.2"
+VERSION = "1.3"
 # Adresse des Zähl-Servers (öffentlich, kein Geheimnis). Leer = Zählung aus.
 TELEMETRY_URL = os.environ.get("STUDYAPP_TELEMETRY_URL", "https://study-app-eth.mubleo05.workers.dev")
 INTERVAL = 5 * 60  # Sekunden
