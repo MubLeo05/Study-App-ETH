@@ -1698,7 +1698,7 @@ class App(tk.Tk):
 
         card, tv = self._tree(parent, ("kp", "pruef", "bonus", "end", "block", "status", "bem"),
                               ("KP", "Prüfung", "Bonus", "Endnote", "Prüfungsblock", "Status", "Bemerkung"),
-                              (50, 90, 70, 80, 180, 170, 260), stretch_col="bem")
+                              (50, 170, 70, 80, 170, 160, 220), stretch_col="bem")
         card.pack(fill="both", expand=True)
         holder["tv"] = tv
         tv.tag_configure("hidden", foreground=C["faint"])
@@ -1706,6 +1706,11 @@ class App(tk.Tk):
             res = model.fach_result(f, summ["blocks"])
             if f.get("benotet", True):
                 pruef = model.fmt_note(f["pruefungsnote"]) if f.get("pruefungsnote") is not None else "–"
+                if f.get("zp_anzahl"):
+                    z = model.zp_schnitt(f)
+                    zaehlt = z is not None and f.get("pruefungsnote") is not None and z > f["pruefungsnote"]
+                    pruef += f"  ·  ZP Ø {model.fmt_note(round(z, 2))}{' ✓' if zaehlt else ''}" if z is not None \
+                        else f"  ·  {f['zp_anzahl']} ZP"
                 bonus = f"+{f['bonus']:.2f}".rstrip("0").rstrip(".") if f.get("bonus") else "–"
             else:
                 pruef, bonus = "unbenotet", "–"
@@ -1956,22 +1961,44 @@ class App(tk.Tk):
     def _blocks(self):
         return sorted({f.get("block") for _, f in model.all_faecher(self.data) if f.get("block")})
 
+    @staticmethod
+    def _zp_fields(f):
+        """Eingabefelder für die Noten der Zwischenprüfungen (falls das Fach welche hat)."""
+        n = int((f or {}).get("zp_anzahl") or 0)
+        return [(f"zp{i}", f"Zwischenprüfung {i + 1}", "float_opt", "leer = noch keine") for i in range(n)]
+
+    @staticmethod
+    def _zp_values(f):
+        noten = list((f or {}).get("zp_noten") or [])
+        return {f"zp{i}": noten[i] for i in range(len(noten))}
+
+    def _take_grades(self, r, n_zp):
+        """Noten aus dem Dialog prüfen; ZP-Felder zu einer Liste zusammenfassen. None = ungültig."""
+        zp = [r.pop(f"zp{i}", None) for i in range(n_zp)]
+        for x in [r.get("pruefungsnote"), *zp]:
+            if x is not None and not 1 <= x <= 6:
+                messagebox.showerror("Ungültige Note", "Noten müssen zwischen 1 und 6 liegen.", parent=self)
+                return None
+        if n_zp:
+            r["zp_noten"] = zp
+        return r
+
     def edit_fach(self, s, f):
         if f is not None and f.get("vorlage"):
-            # Name, KP und Block kommen aus der Vorlage; Noten & Bemerkung sind privat
+            # Name, KP, Block und Zwischenprüfungs-Regel kommen aus der Vorlage; Noten & Bemerkung sind privat
             fields = [("pruefungsnote", "Prüfungsnote", "float_opt", "leer = noch keine"),
+                      *self._zp_fields(f),
                       ("bonus", "Bonus", "float_opt", "z. B. 0.25"),
                       ("bemerkung", "Bemerkung", "text", None)]
             if not f.get("benotet", True):
-                fields = [("bestanden", "Bestanden", "check", None), fields[2]]
-            d = FormDialog(self, f"{f['name']} · {model.fmt_kp(f['kp'])} KP", fields, f)
+                fields = [("bestanden", "Bestanden", "check", None), fields[-1]]
+            d = FormDialog(self, f"{f['name']} · {model.fmt_kp(f['kp'])} KP", fields, {**f, **self._zp_values(f)})
             if not d.result:
                 return
-            p = d.result.get("pruefungsnote")
-            if p is not None and not 1 <= p <= 6:
-                messagebox.showerror("Ungültige Note", "Die Note muss zwischen 1 und 6 liegen.", parent=self)
+            r = self._take_grades(d.result, int(f.get("zp_anzahl") or 0) if f.get("benotet", True) else 0)
+            if r is None:
                 return
-            f.update(d.result)
+            f.update(r)
             self.save()
             return
         fields = [
@@ -1979,24 +2006,33 @@ class App(tk.Tk):
             ("kp", "KP (ECTS)", "float", None),
             ("benotet", "Benotet (Note 1–6)", "check", None),
             ("pruefungsnote", "Prüfungsnote", "float_opt", "leer = noch keine"),
+            ("zp_anzahl", "Zwischenprüfungen (Anzahl)", "int", None),
+            ("zp_gewicht", "Gewicht Zwischenprüfungen in %", "float", None),
+            *self._zp_fields(f),
             ("bonus", "Bonus", "float_opt", "z. B. 0.25"),
             ("bestanden", "Bestanden (nur unbenotete)", "check", None),
             ("block", "Prüfungsblock", "combo", [""] + self._blocks()),
             ("bemerkung", "Bemerkung", "text", None),
         ]
-        vals = f or {"benotet": True, "kp": 4}
+        vals = {"zp_anzahl": 0, "zp_gewicht": 30, **(f or {"benotet": True, "kp": 4}), **self._zp_values(f)}
         d = FormDialog(self, "Fach bearbeiten" if f else "Neues Fach", fields, vals)
         if not d.result:
             return
-        r = d.result
-        if r["pruefungsnote"] is not None and not 1 <= r["pruefungsnote"] <= 6:
-            messagebox.showerror("Ungültige Note", "Die Note muss zwischen 1 und 6 liegen.", parent=self)
+        old_n = int((f or {}).get("zp_anzahl") or 0)
+        r = self._take_grades(d.result, old_n)
+        if r is None:
             return
+        r["zp_anzahl"] = max(0, min(6, r["zp_anzahl"]))
+        r["zp_gewicht"] = max(0.0, min(100.0, r["zp_gewicht"]))
         if f is None:
             f = model.new_fach(r["name"], r["kp"])
             s["faecher"].append(f)
         f.update(r)
+        if f.get("zp_noten") is not None:
+            f["zp_noten"] = (f["zp_noten"] + [None] * 6)[:f["zp_anzahl"]]
         self.save()
+        if f["zp_anzahl"] > old_n:
+            self.edit_fach(s, f)  # gleich nochmals öffnen, damit die neuen Notenfelder erscheinen
 
     def delete_fach(self, s, f):
         if not self._need(f, "ein Fach"):

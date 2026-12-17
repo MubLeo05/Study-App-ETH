@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import datetime as dt
 import json
+import math
 import os
 import shutil
 import uuid
@@ -324,13 +325,37 @@ def open_tasks(data: dict, now: dt.datetime | None = None, days_ahead: int = 7) 
 
 
 # ---------------------------------------------------------------- Noten & KP
-def endnote(fach: dict) -> float | None:
-    """Prüfungsnote + Bonus, auf 0.25 gerundet, höchstens 6."""
+def zp_schnitt(fach: dict) -> float | None:
+    """Schnitt der eingetragenen Zwischenprüfungen (None, wenn das Fach keine hat oder noch keine Note da ist)."""
+    n = int(fach.get("zp_anzahl") or 0)
+    noten = [x for x in (fach.get("zp_noten") or [])[:n] if x is not None]
+    return sum(noten) / len(noten) if noten else None
+
+
+def pruefung_effektiv(fach: dict) -> float | None:
+    """Prüfungsnote, ggf. mit Zwischenprüfungen verrechnet.
+
+    Zwischenprüfungen zählen nur, wenn ihr Schnitt besser ist als die Abschlussprüfung:
+    dann Note = (1 − g) · Prüfung + g · ZP-Schnitt  (g = Gewicht, z. B. 30 %).
+    """
     p = fach.get("pruefungsnote")
+    if p is None:
+        return None
+    z = zp_schnitt(fach)
+    if z is not None and z > p:
+        g = float(fach.get("zp_gewicht") or 30) / 100
+        return (1 - g) * p + g * z
+    return p
+
+
+def endnote(fach: dict) -> float | None:
+    """(Prüfungsnote, evtl. mit Zwischenprüfungen) + Bonus, auf 0.25 gerundet, höchstens 6."""
+    p = pruefung_effektiv(fach)
     if p is None or not fach.get("benotet", True):
         return None
     b = fach.get("bonus") or 0.0
-    return min(6.0, round((p + b) * 4) / 4)
+    # auf 0.25 runden, Hälften immer aufwärts (Pythons round() würde 4.125 auf 4.0 statt 4.25 runden)
+    return min(6.0, math.floor((p + b) * 4 + 0.5 + 1e-9) / 4)
 
 
 def all_faecher(data: dict):

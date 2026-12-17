@@ -4,8 +4,8 @@ Der Ersteller (wer «admin.json» hat) veröffentlicht ausgewählte Semester als
 Polytracker-Server. Alle anderen können sie abonnieren: neue oder geänderte Fächer und Übungen
 erscheinen dann automatisch bei ihnen.
 
-Geteilt werden nur: Semester (Name, Start, Wochen, Pause), Fächer (Name, KP, benotet, Block) und
-Übungen (Name, Fach, Abgabe-Regel, Wochen ohne Abgabe). Nie geteilt werden Noten, Bonus,
+Geteilt werden nur: Semester (Name, Start, Wochen, Pause), Fächer (Name, KP, benotet, Block, Anzahl/Gewicht der Zwischenprüfungen) und
+Übungen (Name, Fach, Abgabe-Regel, Wochen ohne Abgabe). Nie geteilt werden Noten (auch die der Zwischenprüfungen), Bonus,
 Bemerkungen und der Aufgaben-Status – die bleiben auf dem eigenen Laptop. (Einzige Ausnahme: Wochen,
 die der Ersteller auf «entfällt» setzt, gelten als «keine Abgabe» für alle.)
 
@@ -31,7 +31,7 @@ VORLAGE_NAME = "BSc Maschinenbau ETH"
 INTERVAL = 60 * 60  # Sekunden zwischen zwei Abrufen
 
 SEM_KEYS = ("name", "pause_nach", "wochen")
-FACH_KEYS = ("name", "kp", "benotet", "block")
+FACH_KEYS = ("name", "kp", "benotet", "block", "zp_anzahl", "zp_gewicht")  # zp = Zwischenprüfungen
 TYP_KEYS = ("fach_id", "name", "offset", "tag", "zeit", "frei")  # frei = Wochen ohne Abgabe
 
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
@@ -114,8 +114,13 @@ def validate(tpl) -> dict:
                 kp = 0.0
             fid = _id(f.get("id"), seen)
             fids.add(fid)
+            try:
+                zp_g = max(0.0, min(100.0, float(f.get("zp_gewicht") or 30)))
+            except (TypeError, ValueError):
+                zp_g = 30.0
             sem["faecher"].append({"id": fid, "name": _text(f.get("name"), 80) or "Fach", "kp": kp,
-                                   "benotet": bool(f.get("benotet", True)), "block": _text(f.get("block"), 60)})
+                                   "benotet": bool(f.get("benotet", True)), "block": _text(f.get("block"), 60),
+                                   "zp_anzahl": _int(f.get("zp_anzahl"), 0, 6, 0), "zp_gewicht": zp_g})
         for t in (s.get("aufgaben_typen") or [])[:300]:
             if not isinstance(t, dict) or t.get("fach_id") not in fids:
                 continue
@@ -141,7 +146,8 @@ def build(data: dict, sem_ids: list[str], name: str) -> dict:
             "id": s["id"], "name": s["name"], "start": s["start"],
             "pause_nach": int(s.get("pause_nach") or 0), "wochen": int(s["wochen"]),
             "faecher": [{"id": f["id"], "name": f["name"], "kp": float(f["kp"]),
-                         "benotet": bool(f.get("benotet", True)), "block": f.get("block") or ""}
+                         "benotet": bool(f.get("benotet", True)), "block": f.get("block") or "",
+                         "zp_anzahl": int(f.get("zp_anzahl") or 0), "zp_gewicht": float(f.get("zp_gewicht") or 30)}
                         for f in model.faecher(s)],
             "aufgaben_typen": [{"id": t["id"], "fach_id": t["fach_id"], "name": t["name"],
                                 "offset": int(t.get("offset") or 0), "tag": t["tag"], "zeit": t.get("zeit", "23:59"),
@@ -161,7 +167,7 @@ def fingerprint(tpl: dict) -> str:
 # ---------------------------------------------------------------- Abonnenten: zusammenführen
 def _has_user_data(f: dict) -> bool:
     return (f.get("pruefungsnote") is not None or bool(f.get("bonus")) or bool(f.get("bestanden"))
-            or bool((f.get("bemerkung") or "").strip()))
+            or bool((f.get("bemerkung") or "").strip()) or any(x is not None for x in f.get("zp_noten") or []))
 
 
 def _has_status(s: dict, typ_id: str) -> bool:
